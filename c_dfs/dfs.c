@@ -64,17 +64,18 @@ static const EdgeType campus_undirected[CAMPUS_N][CAMPUS_N] = {
 /*
  * 第二张表：人为规定的有向图。
  * 行表示起点，列表示终点；有数字表示可以沿这个方向走，NO_EDGE 表示不能走。
- * 双向道路：1<->6、2<->3；其余为单向道路，共 14 条有向边。
+ * 双向道路：1<->6、2<->3、5<->7；其余 8 条为单向道路，共 14 条有向边。
+ * 所有道路对和距离都来自上面的稀疏无向图。
  */
 static const EdgeType campus_directed[CAMPUS_N][CAMPUS_N] = {
     /* 南门    思源    学活    体育    图书    明湖    逸夫 */
-    {    0, NO_EDGE, NO_EDGE, NO_EDGE, NO_EDGE,     723,     544},  /* 1 南门出发 */
-    {NO_EDGE,     0,     265, NO_EDGE, NO_EDGE,     272, NO_EDGE},  /* 2 思源出发 */
-    {NO_EDGE,   265,       0, NO_EDGE, NO_EDGE, NO_EDGE,     996},  /* 3 学活出发 */
-    {NO_EDGE,   265,     662,       0, NO_EDGE, NO_EDGE, NO_EDGE},  /* 4 体育出发 */
-    {    412, NO_EDGE, NO_EDGE,     509,       0, NO_EDGE, NO_EDGE},  /* 5 图书出发 */
-    {    723, NO_EDGE, NO_EDGE, NO_EDGE,      98,       0, NO_EDGE},  /* 6 明湖出发 */
-    {NO_EDGE, NO_EDGE, NO_EDGE,     671,     148, NO_EDGE,       0}   /* 7 逸夫出发 */
+    {      0,     554, NO_EDGE, NO_EDGE, NO_EDGE,     723, NO_EDGE},  /* 1 南门出发 */
+    {NO_EDGE,       0,     265,     265, NO_EDGE, NO_EDGE, NO_EDGE},  /* 2 思源出发 */
+    {NO_EDGE,     265,       0,     662, NO_EDGE, NO_EDGE, NO_EDGE},  /* 3 学活出发 */
+    {NO_EDGE, NO_EDGE, NO_EDGE,       0,     509, NO_EDGE,     671},  /* 4 体育出发 */
+    {NO_EDGE, NO_EDGE, NO_EDGE, NO_EDGE,       0,      98,     148},  /* 5 图书出发 */
+    {    723, NO_EDGE, NO_EDGE, NO_EDGE, NO_EDGE,       0,     224},  /* 6 明湖出发 */
+    {NO_EDGE,     328, NO_EDGE, NO_EDGE,     148, NO_EDGE,       0}   /* 7 逸夫出发 */
 };
 
 /* ======================== 三、创建内置地图 ======================== */
