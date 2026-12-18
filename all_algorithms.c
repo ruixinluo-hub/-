@@ -5,13 +5,11 @@
  * 文件分工：
  *   c_bfs/bfs.c     只实现 BFS 函数
  *   c_dfs/dfs.c     只实现 DFS 函数
+ *   f_mst/kruskal.c 计算最小生成树并保存选边过程
  *   all_algorithms.c 提供图和矩阵，调用各算法文件并统一打印结果
  *
- * 目前只接入了 C 负责的 BFS、DFS；A 的 Floyd、D 的 Dijkstra、
- * E 的 Prim、F 的 Kruskal 由各自成员写在独立 .c 文件里，再到这里接入。
- *
- * 编译时要把三个 .c 文件一起交给 C 编译器，例如 Visual Studio 的同一个项目中
- * 同时包含 all_algorithms.c、c_bfs/bfs.c、c_dfs/dfs.c。
+ * 在同一个 VS 项目编译以上四个 .c 文件，保留 mat_graph.h 和 f_mst/kruskal.h。
+ * A、D、E 的算法由各自成员继续接入。
  *
  * 运行后只输入一次起始地点编号（1..7），不选择图类型、不设默认起点。
  * 程序自动在无向图、有向图上依次输出当前已经实现的全部算法结果。
@@ -23,23 +21,8 @@
 
 /* ======================== 一、宏定义和类型定义 ======================== */
 
-#define MAXSIZE 100               /* 邻接矩阵最多保存的顶点数量 */
-#define NO_EDGE 20000             /* 老师矩阵中“没有直接道路”的标记 */
+#include "mat_graph.h"             /* Mat_Graph、MAXSIZE、NO_EDGE */
 #define CAMPUS_N 7                /* 内置交大校园地图的顶点数量 */
-
-typedef int VertexType;           /* 顶点编号为 1..n */
-typedef int EdgeType;             /* 道路距离 */
-
-/*
- * 邻接矩阵图，名称与手写稿 Mat_Graph 保持一致。
- * c_bfs/bfs.c、c_dfs/dfs.c 中也各自有相同的类型定义，三个文件的成员必须一致。
- */
-typedef struct {
-    VertexType vertex[MAXSIZE];           /* vertex[i] 保存第 i 个顶点的编号 */
-    EdgeType arc[MAXSIZE][MAXSIZE];       /* arc[i][j] 保存 i 到 j 的距离 */
-    int vertex_num;                       /* 图中实际有多少个顶点 */
-    int edge_num;                         /* 图中有多少条边 */
-} Mat_Graph;
 
 /* ======================== 二、写死在代码中的校园矩阵 ======================== */
 
@@ -122,18 +105,16 @@ void create_directed_graph(Mat_Graph *G)
  * 函数名、参数类型。下面两条声明分别对应：
  *   c_bfs/bfs.c 中的 int bfs(Mat_Graph *G, int start, int order[])
  *   c_dfs/dfs.c 中的 int dfs(Mat_Graph *G, int start, int order[])
- *
- * 不需要自己写 .h 头文件；编译项目时把三个 .c 文件一起编译即可。
  */
 int bfs(Mat_Graph *G, int start, int order[]);
 int dfs(Mat_Graph *G, int start, int order[]);
+#include "f_mst/kruskal.h"   /* 声明 void kruskal(Mat_Graph *G) 和结果读取接口 */
 
 /*
  * ======================== 其他成员以后在这里添加函数声明 ========================
  * A：Floyd 函数，建议放在 a_floyd/floyd.c 中。
  * D：Dijkstra 函数，建议放在 d_dijkstra/dijkstra.c 中。
  * E：Prim 函数，建议放在 e_prim/prim.c 中。
- * F：Kruskal 函数，可以复用或整理现有 f_mst/kruskal.c。
  *
  * 每个算法文件都不写 main，也不重复写两张菜单矩阵；直接使用本文件的 Mat_Graph。
  * 写好后在上方添加函数声明，并把新的 .c 文件一起加入 VS 项目。
@@ -161,14 +142,14 @@ void print_order(const char *algorithm, const int order[], int count)
  * 函数：run_all_algorithms
  * 功能：对一张图，从用户输入的起点 start 出发，依次调用所有已接入算法。
  *
- * 当前只接入 C 的 BFS、DFS；其他成员把函数写好后在下方预留位置继续调用。
+ * BFS、DFS 使用输入起点。Kruskal 从全图最轻的边开始，不依赖起点。
  */
 void run_all_algorithms(const char *graph_name, Mat_Graph *G, int start)
 {
     int order[MAXSIZE];   /* 保存某次遍历得到的顶点编号顺序 */
     int count;            /* 保存某次遍历实际访问的顶点数量 */
 
-    /* 先标清楚当前图类型和起点，方便区分四组结果。 */
+    /* 先标清楚当前图类型和起点，方便区分两张图的结果。 */
     printf("\n==================== %s | 起始地点 %d ====================\n",
            graph_name, start);
 
@@ -180,17 +161,26 @@ void run_all_algorithms(const char *graph_name, Mat_Graph *G, int start)
     count = dfs(G, start, order);
     print_order("DFS 访问顺序", order, count);
 
-    /*
-     * 【其他成员接入位置】
-     * 以后在这里依次调用：
-     *   A 的 Floyd 最短路径；
-     *   D 的 Dijkstra 最短路径；
-     *   E 的 Prim 最小生成树；
-     *   F 的 Kruskal 最小生成树与有向图无 MST 判断。
-     *
-     * BFS、DFS、Dijkstra、Floyd 在无向图和有向图上都运行。
-     * Prim、Kruskal 只在连通无向图上计算；有向图输出规定的无 MST 提示。
-     */
+    /* A、D 的最短路径算法在这里接入，两种图都可以查询。 */
+
+    /* F：先检查图的方向和连通性。整组 MST 只在此处输出一次失败提示。 */
+    kruskal(G);
+    const KruskalResult *tree = kruskal_result();
+    if (tree->status != MST_OK) {
+        printf("Kruskal 最小生成树\n%s\n", mst_message(tree->status));
+        return;
+    }
+
+    /* E：在这里接入 prim(G, start, ...)，使用用户指定的起点。 */
+
+    /* F：按选入顺序将矩阵下标转成景点编号，逐边展示距离。 */
+    printf("Kruskal 最小生成树选边顺序（共 %d 条）：\n", tree->count);
+    for (int i = 0; i < tree->count; ++i) {
+        const Edge *edge = &tree->edges[i];  /* 本轮选入的树边 */
+        printf("  第 %d 步 (%d,%d)  权值 %d\n", i + 1,
+               G->vertex[edge->begin], G->vertex[edge->end], edge->weight);
+    }
+    printf("Kruskal 总代价：%lld\n", tree->total);
 }
 
 /* ======================== 六、主函数：整个工程唯一的 main ======================== */

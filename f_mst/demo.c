@@ -1,25 +1,13 @@
-/* 独立验收入口。正式项目仅需编译 kruskal.c，由 A 提供矩阵。 */
+/* 仅独立测试目标启用此入口。正式程序由 all_algorithms.c 或 UI 提供 main。 */
+#ifdef F_MST_DEMO
 #include "kruskal.h"
 #include <ctype.h>
 #include <limits.h>
-#include <stdint.h>
 #include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
 #ifdef _WIN32
 #include <windows.h>
 #endif
-
-typedef struct {
-    int n;
-    int *cells;
-} Matrix;
-
-static int weight(const void *data, int u, int v)
-{
-    const Matrix *map = data;
-    return map->cells[(size_t)(u - 1) * map->n + (v - 1)];
-}
 
 /* 按任意空白分隔，拒绝溢出、负距离和夹杂非数字的字段。 */
 static int next_number(FILE *file, int *out)
@@ -39,29 +27,42 @@ static int next_number(FILE *file, int *out)
     return 1;
 }
 
-static int read_map(FILE *file, Matrix *map)
+static int read_map(FILE *file, Mat_Graph *G)
 {
     unsigned char prefix[3];
     if (fread(prefix, 1, 3, file) != 3 || memcmp(prefix, "\xef\xbb\xbf", 3))
         rewind(file);
 
-    if (!next_number(file, &map->n) || map->n < 1) return 0;
-    size_t n = (size_t)map->n;
-    if (n > SIZE_MAX / sizeof(int) / n) return 0;
-    map->cells = malloc(n * n * sizeof(int));
-    if (!map->cells) return 0;
-    for (size_t i = 0; i < n * n; ++i)
-        if (!next_number(file, &map->cells[i])) return 0;
+    if (!next_number(file, &G->vertex_num) ||
+        G->vertex_num < 1 || G->vertex_num > MAXSIZE) return 0;
+    /* 文件不含景点名称，按读取顺序分配编号。 */
+    for (int i = 0; i < G->vertex_num; ++i) {
+        G->vertex[i] = i + 1;
+        for (int j = 0; j < G->vertex_num; ++j)
+            if (!next_number(file, &G->arc[i][j])) return 0;
+    }
     int c;
     do { c = fgetc(file); } while (isspace(c));
     return c == EOF && !ferror(file);
 }
 
-static void show_step(void *user, MstEdge edge, int accepted, long long total)
+/* 选入的边是已扫描边的有序子序列，其他边因为成环被跳过。 */
+static void show_steps(const Mat_Graph *G, const KruskalResult *r)
 {
-    (void)user;
-    printf("  %s (%d,%d)  权值 %d  累计 %lld\n",
-           accepted ? "选入" : "成环，跳过", edge.u, edge.v, edge.weight, total);
+    int next = 0;
+    long long total = 0;
+    for (int i = 0; i < r->scanned_count; ++i) {
+        Edge e = r->scanned[i];
+        int accepted = next < r->count && e.begin == r->edges[next].begin &&
+                       e.end == r->edges[next].end;
+        if (accepted) {
+            total += e.weight;
+            ++next;
+        }
+        printf("  %s (%d,%d)  权值 %d  累计 %lld\n",
+               accepted ? "选入" : "成环，跳过",
+               G->vertex[e.begin], G->vertex[e.end], e.weight, total);
+    }
 }
 
 static int run(const char *path, int trace)
@@ -71,33 +72,30 @@ static int run(const char *path, int trace)
         fprintf(stderr, "无法打开地图文件 %s\n", path);
         return 1;
     }
-    Matrix map = {0};
+    Mat_Graph map = {0};
     int valid = read_map(file, &map);
     fclose(file);
     if (!valid) {
         fprintf(stderr, "地图读取失败，请检查顶点数、矩阵数据和可用内存。\n");
-        free(map.cells);
         return 1;
     }
-    MstGraph graph = {map.n, 0, &map, weight};
-    printf("\nKruskal | %s | %d 个顶点\n", path, map.n);
-    MstResult r = mst_kruskal(&graph, trace ? show_step : NULL, NULL);
-    int error = r.status == MST_NO_MEMORY || r.status == MST_INVALID;
-    if (r.status != MST_OK) {
-        puts(mst_message(r.status));
+    printf("\nKruskal | %s | %d 个顶点\n", path, map.vertex_num);
+    kruskal(&map);
+    const KruskalResult *r = kruskal_result();
+    if (r->status != MST_OK) {
+        puts(mst_message(r->status));
     } else {
+        if (trace) show_steps(&map, r);
         printf("选边顺序");
-        for (int i = 0; i < r.count; ++i)
-            printf("%s(%d,%d)", i ? " -> " : " ", r.edges[i].u, r.edges[i].v);
-        if (!r.count) printf(" 无需选边");
+        for (int i = 0; i < r->count; ++i)
+            printf("%s(%d,%d)", i ? " -> " : " ", map.vertex[r->edges[i].begin], map.vertex[r->edges[i].end]);
+        if (!r->count) printf(" 无需选边");
         printf("\n总代价 ");
-        for (int i = 0; i < r.count; ++i)
-            printf("%d%s", r.edges[i].weight, i + 1 == r.count ? " = " : " + ");
-        printf("%lld\n", r.total);
+        for (int i = 0; i < r->count; ++i)
+            printf("%d%s", r->edges[i].weight, i + 1 == r->count ? " = " : " + ");
+        printf("%lld\n", r->total);
     }
-    mst_release(&r);
-    free(map.cells);
-    return error;
+    return r->status == MST_INVALID;
 }
 
 int main(int argc, char **argv)
@@ -116,3 +114,4 @@ int main(int argc, char **argv)
 #endif
     return failed;
 }
+#endif

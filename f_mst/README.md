@@ -1,122 +1,102 @@
-# F 组员模块 · Kruskal 最小生成树与提交准备
+# F · 辛飞扬 · Kruskal 最小生成树
 
-F 负责 Kruskal、拒绝有向图的最小生成树请求，以及全组联调和最终打包。当前目录可以独立运行。正式工程只需要 [kruskal.h](kruskal.h) 和 [kruskal.c](kruskal.c)。[demo.c](demo.c) 和 [tests.c](tests.c) 都有自己的 main，不要一起编进主程序。
+按[小组接入规范](../作业要求.md)附二、附三修订。[总演示](../all_algorithms.c)已接入 BFS、DFS、Kruskal。F 负责 Kruskal、最小生成树失败提示和最终集成提交。Prim、正式 UI 与全组提交包仍待联调。
 
-## 快速运行
+## 编译与演示
 
-Windows 已装 Visual Studio 2022 的 C++ 桌面开发工具和 CMake 时，双击 [check.cmd](check.cmd)。脚本会构建、测试，然后演示老师的两张图和一张能看到判环的图。也可以从仓库根目录用 PowerShell 运行以下命令。
+从仓库根目录运行以下 PowerShell 命令。本机已用 VS 2022 的 C++ 桌面开发工具和 CMake 验证。
 
 ```powershell
+# 自动编译、执行测试、以 2 为示例起点运行总演示，再跑课件图和判环图
 .\f_mst\check.cmd --no-pause
-.\f_mst\build-vs\Release\mst_demo.exe --trace .\f_mst\samples\page34.txt .\f_mst\samples\page39.txt
+
+# 单独启动总演示，自行输入一次 1～7
+.\f_mst\build-vs\Release\campus_demo.exe
+
+# 独立测试，显示选入、跳过以及累计代价
+.\f_mst\build-vs\Release\mst_demo.exe --trace .\f_mst\samples\page34.txt .\f_mst\samples\cycle.txt
 ```
 
-最后两个参数可以换成任意数量的地图文件路径。去掉 `--trace` 只显示最终结果。演示读取器接收正整数 n 和恰好 n² 个非负整数，支持空格、换行、制表符、UTF-8 BOM。文件损坏或无法打开时返回非零退出码。有向图和非连通图是正常的计算结果。
+**总演示**在 VS 项目中加入以下四个 C 文件，保留原目录、[mat_graph.h](../mat_graph.h) 和 [kruskal.h](kruskal.h)。使用 C11 和 UTF-8。控制台如出现乱码，可先执行 `chcp 65001`。
 
-其他 C11 环境可在仓库根目录独立构建。以下示例需要 CMake 3.20+ 的命令行工具，生成器可按本机情况选择。
-
-```sh
-cmake -S f_mst -B f_mst/build-local -DCMAKE_BUILD_TYPE=Release
-cmake --build f_mst/build-local --config Release
-ctest --test-dir f_mst/build-local -C Release --output-on-failure
+```text
+all_algorithms.c
+c_bfs/bfs.c
+c_dfs/dfs.c
+f_mst/kruskal.c
 ```
 
-## 组员怎么接入
+**图形界面**只需编译 [kruskal.c](kruskal.c)，包含 `f_mst/kruskal.h` 即可使用 F 的接口。使用 CMake 时也可在应用目标定义后加入 `add_subdirectory(f_mst)` 和 `target_link_libraries(应用目标名 PRIVATE f_mst)`。不要把带控制台 main 的 all_algorithms.c 加入 UI。
 
-| 成员 | 需要提供或消费的内容 |
-| --- | --- |
-| A · 图结构 | 传入顶点数、方向标志、图对象地址和一个取权值函数。正式读文件和地图管理仍由 A 负责。 |
-| B · 界面 | 点击一次“最小生成树”触发两个算法。按返回顺序展示编号边、权值及总代价。切换地图前清空高亮、结果和待播放队列。 |
-| E · Prim | 使用同一张图，默认从 1 开始。单独记录顶点加入顺序和选边顺序。与 F 核对边数和总代价。 |
-| F · Kruskal 与集成 | 处理有向图、非连通图，返回 Kruskal 选边结果。收到 A、B、E 的正式接口后联调，再做换图和打包验收。 |
-| C、D | 遍历和最短路径可独立运行。有向图只禁用最小生成树功能。 |
+**独立测试**由 [CMakeLists.txt](CMakeLists.txt) 为 [demo.c](demo.c) 和 [tests.c](tests.c) 分别定义 F_MST_DEMO、F_MST_TEST。正常编译不启用这两个入口。独立读取器支持 n 和 n² 个整数，以空白分隔。总演示继续使用组员提供的两张校园图。
 
-### 1. 编译与链接
+## A、B、E 如何接入
 
-C 或 C++ 主工程可以在定义应用目标后加入以下两行。把 `campus_app` 替换成实际目标名。
-
-```cmake
-add_subdirectory(f_mst)
-target_link_libraries(campus_app PRIVATE f_mst)
-```
-
-也可以单独将 `kruskal.c` 按 C11 编译，加入头文件搜索路径，再与主程序链接。MSVC 编译中文源码时使用 `/utf-8`。头文件已声明 C 链接方式，C++ 可以直接包含。无需 Qt 或其他外部算法库。
-
-### 2. A 如何接入矩阵
-
-`MstGraph` 只借用原图，在函数返回前保持地图有效且不变。编号为 **1 到 n**。取权值函数可能被多次调用，须返回相同结果。若 A 内部把无边存为其他值，只在这个函数中转回 `MST_NO_EDGE`（20000）。非对角线的 0 代表零权道路，主对角线被忽略。20000 只标记单条道路缺失，总代价可以超过 20000。
-
-下面的 C 示例假设 A 持有一个从 1 开始、预留第 0 行和第 0 列的行指针数组。若是连续的一维数组，见 [demo.c 的 weight 函数](demo.c)。固定宽度二维数组不能直接强转为 `int **`。
+- **A**　填充 `Mat_Graph`，顶点数为 1～100，`vertex[i]` 存放实际编号，`arc[i][j]` 使用从 0 开始的下标。0 和 20000 都表示无路，其余正数为距离。模块自己数边，忽略自环。两个方向可通行性不同或距离不同即判为有向图。
+- **B**　调用一次 `kruskal(G)` 后立即读取 `kruskal_result()`。按数组顺序展示树边、高亮道路。不要将下标直接当成顶点编号。换图时清空旧结果和待播放事件。
+- **E**　[run_all_algorithms](../all_algorithms.c) 已在方向和连通性检查通过后预留 Prim 的调用位置。Prim 使用用户传入的起点，Kruskal 不依赖起点。两者应各有 n−1 条边，总代价相同，同权时允许选边不同。有向图和非连通图均由总演示统一提示一次。
 
 ```c
-#include "kruskal.h"
-#include <stddef.h>
+#include "f_mst/kruskal.h"
 
-typedef struct { int n, directed; int **rows; } CampusMap;
-
-static int read_weight(const void *data, int u, int v)
-{
-    const CampusMap *map = data;
-    return map->rows[u][v];
+/* G 是调用方持有的 Mat_Graph *，以下代码放入处理按钮的函数。 */
+kruskal(G);
+const KruskalResult *r = kruskal_result();
+if (r->status != MST_OK) {
+    /* 向用户显示 mst_message(r->status)，跳过两种生成树的展示。 */
+    return;
 }
-
-MstResult run_for_map(const CampusMap *map)
-{
-    MstGraph g = {map->n, map->directed, map, read_weight};
-    return mst_kruskal(&g, NULL, NULL);
+for (int i = 0; i < r->count; ++i) {
+    Edge e = r->edges[i];
+    /* 依次显示 G->vertex[e.begin]、G->vertex[e.end] 和 e.weight。 */
 }
+/* r->total 为 long long。 */
 ```
 
-C++ 若用从 0 开始的 `std::vector<std::vector<int>>`，可替换取权函数。传给 `data` 的地址应指向该容器。
+[接口定义](kruskal.h)已替代原来的 MstGraph 回调和 mst_kruskal 接口。结果由模块保存，下一次调用会覆盖，**不需要释放，不能并发调用**。若要跨次回放，先复制结果及其中的扫描边数组。扫描记录 `scanned[0..scanned_count-1]` 包括成环跳过的候选边，示例见 [show_steps](demo.c)。
 
-```cpp
-using Matrix = std::vector<std::vector<int>>;
-static int read_weight(const void *data, int u, int v)
-{
-    return static_cast<const Matrix *>(data)->at(u - 1).at(v - 1);
-}
-```
-
-### 3. B、E、F 的一次点击流程
-
-以下为联调约定。真实界面和 Prim 由相应成员提供。
-
-1. 清空旧结果。A 若明确标记为有向图，传 `directed = 1`。没有方向标记时传 0，模块会逐对核对矩阵是否对称。只有数字的对称矩阵按无向图处理。
-2. 调用 `MstResult r = mst_kruskal(&g, NULL, NULL);`。若状态不是 `MST_OK`，显示一次 `mst_message(r.status)` 并结束本次操作。此时不运行 Prim。
-3. 成功后自动调用 E 的 Prim，起点取 1。可先展示 Prim，再展示 Kruskal。两栏均标明算法、选边顺序、每条边的权值及总代价。Prim 另列顶点加入顺序。
-4. 成功时 `r.count == n - 1`，依次读取 `r.edges[0..count-1]` 的 `u、v、weight`。`r.total` 是 long long。两算法总代价应一致。同权道路可能产生不同的合法最小生成树。
-5. 所有分支在用完结果后调用 `mst_release(&r)`。结果拥有动态边数组，避免浅拷贝后分别释放。用于延时播放的数据要先复制到界面自己的容器。
-
-| 状态 | 含义和处理 |
+| 状态 | 含义 |
 | --- | --- |
-| `MST_OK` | 成功。单顶点时 0 条边、总代价 0。 |
-| `MST_DIRECTED` | 原样展示“此图为有向图，没有最小生成树”。 |
-| `MST_DISCONNECTED` | 没有覆盖全图的生成树。不会返回部分森林冒充成功结果。 |
-| `MST_INVALID` | 检查图指针、顶点数、取权函数和数据是否稳定。 |
-| `MST_NO_MEMORY` | 无法分配所需空间，提示用户检查地图规模和可用内存。 |
+| MST_OK | 生成成功。单个顶点无需选边，总代价为 0。 |
+| MST_DIRECTED | 此图为有向图，没有最小生成树 |
+| MST_DISCONNECTED | 该无向图不连通，无法生成覆盖所有顶点的最小生成树 |
+| MST_INVALID | 图指针为空、顶点数越界或道路距离为负 |
 
-`mst_message` 返回 UTF-8 静态字符串，无需释放。Qt 可用 `QString::fromUtf8`。如需动画，将第二参数换成 `void on_step(void *user, MstEdge edge, int accepted, long long total)`，第三参数传入事件容器地址。回调同步记录每次考虑的边，accepted 为 0 表示成环跳过，total 为当前累计值。选满 n−1 条边后立即结束。先检查最终状态再播放，非连通图可能有中间步骤。
+## 校园图答辩演示
+
+输入任意合法起点，遍历顺序会随起点改变。Kruskal 对整张图排序，结果如下。
+
+| 步骤 | 顶点编号 | 道路 | 权值 | 累计 |
+| ---: | --- | --- | ---: | ---: |
+| 1 | (5,6) | 图书馆—明湖 | 98 | 98 |
+| 2 | (5,7) | 图书馆—逸夫教学楼 | 148 | 246 |
+| 3 | (2,3) | 思源楼—学活食堂 | 265 | 511 |
+| 4 | (2,4) | 思源楼—综合体育馆 | 265 | 776 |
+| 5 | (2,7) | 思源楼—逸夫教学楼 | 328 | 1104 |
+| 6 | (1,2) | 交大南门—思源楼 | 554 | **1658** |
+
+**两分钟讲解建议**
+
+1. 前 20 秒自报姓名与评分项，说明目标是用总长度最短的道路网络连通 7 个地点，选边顺序不代表连续行走路线。
+2. 接下来 35 秒讲上三角提取 11 条道路，`sortEdges` 配合 `swap` 按权值升序排列，同权再比较端点。每次选连接不同分量的最轻边，依据割性质可以安全加入。
+3. 接下来 35 秒讲判环。前两条边已经让明湖和逸夫教学楼经图书馆连通，所以权值 224 的 (6,7) 被跳过。`find` 沿 parent 查根，根相同就跳过。合并时小根指向大根，避免把合法下标 0 写成“无双亲”的标志。
+4. 最后 30 秒核对 6 条边和 1658 的总代价。每选一条边，分量数减少 1。选满 n−1 条即结束。展示有向图提示并留出交接时间。
+
+设顶点数为 n，边数为 m。矩阵检查 O(n²)，手写交换排序 O(m²)，按双亲链判环最坏 O(mn)。边表使用 MAXEDGE，按 MAXSIZE 计算最大容量。100 个顶点的完全图有 4950 条边，超过手写稿示例的 200 条。MAX 是手写稿的无穷大标记，Kruskal 直接比较有效边权，不用 MAX 代替 NO_EDGE。
 
 ## 验收记录
 
-2026 年 12 月 16 日，Windows x64、MSVC 19.44、Visual Studio 2022 Release 下 6 组 CTest 全部通过。另用临时 C++ 主工程通过 add_subdirectory 链接 C 库，读取零基二维 vector，得到 3 条边、总代价 75。
+2026 年 12 月 18 日，VS 2022 x64 Release 下 7 组 CTest 全部通过。
 
-| 用例 | 输入与核对结果 |
+| 用例 | 核对结果 |
 | --- | --- |
-| teacher_34 | [第 34 页原矩阵](samples/page34.txt) 选出 (3,4)、(1,4)、(2,4)，权值 20、25、30，合计 75。 |
-| teacher_39 | [第 39 页有向图](samples/page39.txt) 按作业描述还原 1→2、1→4、2→1、2→3、3→1、3→4。材料没给距离，统一用 1 表示有边。输出课件指定原文。 |
-| cycle | [自拟判环图](samples/cycle.txt) 先选 (1,2)、(2,3)，跳过 (1,3)，再选 (3,4)，总代价 7。 |
-| reload | 同一进程依次读取第 34 页、[单顶点](samples/single.txt)、[非连通图](samples/disconnected.txt)、第 34 页。结果依次为 75、0、无法生成、75。 |
-| incomplete | 少一个矩阵元素时拒绝读取。 |
-| kruskal_unit | 检查方向标志、非对称权值、非法输入、零权、同权、累计值超过 32 位和回调顺序。对 4 个顶点的 6 对端点各取无边、1、2，共 729 种图。穷举三条边的组合并检查可达性，独立核对最优代价和连通性。 |
-
-## F 的两分钟答辩提纲
-
-- **0–20 秒**　先报姓名和评分项。说明目标是用最小的道路总代价连通全部景点。选边顺序不代表游客能按此顺序连续行走。
-- **20–55 秒**　展示真实地图。只从矩阵上三角提取道路，避免同一条无向边出现两次。按权值、较小端点、较大端点排序。每次选择连接两个不同连通分量的最轻边。它是跨越其中一个分量所形成切分的最轻边，按割性质可以安全加入。
-- **55–90 秒**　讲并查集。起初每点一个集合。根相同表示已有路径，再加边会成环。根不同就按秩合并，查找时做路径减半。每成功一次，分量数减少 1，选满 n−1 条边就只剩一个分量。若真实图没有触发跳过，可用 cycle.txt 演示。
-- **90–110 秒**　对比 Prim 的总代价。换有向图，展示指定提示。正式演示时按全组分工避免重复换图。
-- **110–120 秒**　总结并留出交接时间。设 n 个顶点、m 条边，读取矩阵需 O(n²)，通常排序需 O(m log m)，额外空间 O(n+m)。算法没有指定起点。
+| campus | [总演示测试](campus_test.cmake) 逐一输入 1～7。无向图逐边核对上述 6 步，有向图提示恰好一次。BFS 和 DFS 均从输入地点开始。 |
+| teacher_34 | [第 34 页原矩阵](samples/page34.txt) 依次选出 (3,4)、(1,4)、(2,4)，20 + 25 + 30 = 75。 |
+| teacher_39 | [第 39 页有向图](samples/page39.txt) 按课件箭头还原，未提供的边权取 1。输出规定提示。 |
+| cycle | [自拟判环图](samples/cycle.txt) 跳过 (1,3)，总代价 7。 |
+| reload | 同一进程连续读取课件图、单顶点、非连通图和课件图，依次得到 75、0、失败提示、75。 |
+| incomplete | 拒绝缺少矩阵元素的文件。 |
+| kruskal_unit | 检查容量边界、同权、无边、非法参数和大权值。对 4 个顶点的 6 对端点各取无边、1、2，共 729 种图，穷举三条边的组合独立核对最优代价和连通性。 |
 
 ## 联调和最终提交清单
 

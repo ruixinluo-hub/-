@@ -1,144 +1,124 @@
+/*
+ * F · 辛飞扬：Kruskal 最小生成树。总演示和 UI 只需传入 Mat_Graph。
+ * 公共宏 MAXSIZE、NO_EDGE 和图、边、结果的字段定义见头文件。
+ * 不创建地图、不读起点、不打印。所有显示由调用方完成。
+ */
 #include "kruskal.h"
-#include <stdint.h>
-#include <stdlib.h>
+#include <stddef.h>    /* NULL 表示没有传入图 */
 
-typedef struct {
-    int parent;
-    int rank;
-} Subset;
+/* 手写稿示例容量为 200，100 个顶点的完全图最多有 4950 条无向边。 */
+#define MAXEDGE (MAXSIZE * (MAXSIZE - 1) / 2)
+#define MAX 0x7fffffff  /* 手写稿的无穷大标记，不能用来代替矩阵的 NO_EDGE */
 
-/* 路径减半，沿途把节点接到祖父节点上。 */
-static int root(Subset *sets, int x)
+/* 与单入口 void kruskal 配合，由主程序取走本次结果。 */
+static KruskalResult result;
+
+/* 交换两条完整的边，保证权值始终和它的两个端点对应。 */
+static void swap(Edge *edges, int i, int j)
 {
-    while (sets[x].parent != x) {
-        sets[x].parent = sets[sets[x].parent].parent;
-        x = sets[x].parent;
-    }
-    return x;
+    Edge t = edges[i];  /* 临时保存第 i 条边 */
+    edges[i] = edges[j];
+    edges[j] = t;
 }
 
-/* 两个端点已在同一棵树中时，加入该边必然成环。 */
-static int merge(Subset *sets, int a, int b)
+/* 交换排序。每一轮结束后，位置 i 存放剩余边中最小的一条。 */
+static void sortEdges(Edge edges[], int edge_num)
 {
-    a = root(sets, a);
-    b = root(sets, b);
-    if (a == b) return 0;
-    if (sets[a].rank < sets[b].rank) {
-        sets[a].parent = b;
-    } else {
-        sets[b].parent = a;
-        if (sets[a].rank == sets[b].rank) ++sets[a].rank;
+    int i, j;  /* i 是当前待确定的位置，j 依次扫描其后的边 */
+    for (i = 0; i < edge_num - 1; ++i) {
+        for (j = i + 1; j < edge_num; ++j) {
+            /* 同权时按两个端点下标排序，保证两条 265 米道路顺序稳定。 */
+            if (edges[i].weight > edges[j].weight ||
+                (edges[i].weight == edges[j].weight &&
+                 (edges[i].begin > edges[j].begin ||
+                  (edges[i].begin == edges[j].begin && edges[i].end > edges[j].end))))
+                swap(edges, i, j);
+        }
     }
-    return 1;
 }
 
-/* 同权时按较小端点、较大端点依次比较，使演示顺序可复现。 */
-static int compare_edges(const void *left, const void *right)
+/* 从端点 index 逐级向上，直到找到没有双亲的根下标。 */
+static int find(int *parent, int index)
 {
-    const MstEdge *a = left, *b = right;
-    if (a->weight != b->weight) return a->weight < b->weight ? -1 : 1;
-    if (a->u != b->u) return a->u < b->u ? -1 : 1;
-    return (a->v > b->v) - (a->v < b->v);
+    while (parent[index] != 0)
+        index = parent[index];
+    return index;
 }
 
-MstResult mst_kruskal(const MstGraph *g, MstTrace trace, void *user)
+void kruskal(Mat_Graph *G)
 {
-    MstResult result = { MST_INVALID, 0, 0, NULL };
-    if (!g || g->n < 1 || !g->weight) return result;
-    if (g->directed) {
-        result.status = MST_DIRECTED;
-        return result;
-    }
+    static Edge edges[MAXEDGE];  /* 上三角边表，保留到下次运行供演示回放 */
+    int k = 0;                   /* 已提取的有效边数，不依赖外部 edge_num */
+    int parent[MAXSIZE] = {0};  /* 初始每个顶点独立成树，根的双亲为 0 */
+    int n, m;                    /* 当前边两个端点所在集合的根下标 */
+    int i, j;                    /* 扫描矩阵时的行、列下标，i 也用于扫描边表 */
 
-    const size_t n = (size_t)g->n;
-    size_t m = 0;
-    /* 先检查方向并数边，稀疏图无需分配 n² 条边的空间。 */
-    for (int u = 1; u < g->n; ++u) {
-        for (size_t v = (size_t)u + 1; v <= n; ++v) {
-            int w = g->weight(g->data, u, (int)v);
-            if (w != g->weight(g->data, (int)v, u)) {
+    /* 一、换图时清除上次的结果，先验证矩阵下标范围。 */
+    result = (KruskalResult){0};
+    if (G == NULL || G->vertex_num < 1 || G->vertex_num > MAXSIZE)
+        return;
+
+    /* 二、逐对判断方向。只收集上三角，跳过自环、无边和反向重复边。 */
+    for (i = 0; i < G->vertex_num; ++i) {
+        for (j = i + 1; j < G->vertex_num; ++j) {
+            int forward = G->arc[i][j];  /* i 到 j */
+            int reverse = G->arc[j][i];  /* j 到 i */
+            if (forward < 0 || reverse < 0) return;
+            /* 与其他组员约定一致，0 和 NO_EDGE 都不表示可通行道路。 */
+            if (forward == NO_EDGE) forward = 0;
+            if (reverse == NO_EDGE) reverse = 0;
+            if (forward != reverse) {
                 result.status = MST_DIRECTED;
-                return result;
+                return;  /* 有向图不排序、不生成树 */
             }
-            if (w != MST_NO_EDGE) {
-                if (m == SIZE_MAX / sizeof(MstEdge)) {
-                    result.status = MST_NO_MEMORY;
-                    return result;
-                }
-                ++m;
-            }
+            if (forward == 0) continue;
+            edges[k].begin = i;
+            edges[k].end = j;
+            edges[k].weight = forward;
+            ++k;
         }
     }
-    if (n == 1) {
-        result.status = MST_OK;
-        return result;
+
+    /* 三、从最短道路开始，每次只接通两个不同的连通分量。 */
+    sortEdges(edges, k);
+    for (i = 0; i < k && result.count < G->vertex_num - 1; ++i) {
+        n = find(parent, edges[i].begin);
+        m = find(parent, edges[i].end);
+        if (n == m) continue;  /* 已有路径，再加这条边会形成环 */
+
+        /* 0 既是合法下标又是“无双亲”标记。小根接到大根上，
+           保证写入 parent 的根下标始终大于 0，且不会形成双亲环。 */
+        if (n < m) parent[n] = m;
+        else parent[m] = n;
+
+        result.edges[result.count++] = edges[i];
+        result.total += edges[i].weight;
     }
-    if (m < n - 1) {
+
+    /* 四、每选一条边就减少一个分量。选不满时不把森林当作生成树。 */
+    if (result.count != G->vertex_num - 1) {
+        result = (KruskalResult){0};
         result.status = MST_DISCONNECTED;
-        return result;
+        return;
     }
-
-    result.status = MST_NO_MEMORY;
-    if (n + 1 > SIZE_MAX / sizeof(Subset)) return result;
-    Subset *sets = calloc(n + 1, sizeof(*sets));
-    MstEdge *sorted = malloc(m * sizeof(*sorted));
-    MstEdge *chosen = malloc((n - 1) * sizeof(*chosen));
-    if (!sets || !sorted || !chosen) goto cleanup;
-
-    size_t k = 0;
-    for (size_t u = 1; u <= n; ++u) {
-        sets[u].parent = (int)u;
-        for (size_t v = u + 1; v <= n; ++v) {
-            int w = g->weight(g->data, (int)u, (int)v);
-            if (w != MST_NO_EDGE) {
-                if (k == m) { result.status = MST_INVALID; goto cleanup; }
-                sorted[k++] = (MstEdge){ (int)u, (int)v, w };
-            }
-        }
-    }
-    qsort(sorted, k, sizeof(*sorted), compare_edges);
-
-    int count = 0;
-    long long total = 0;
-    for (size_t i = 0; i < k && count < g->n - 1; ++i) {
-        MstEdge edge = sorted[i];
-        int accepted = merge(sets, edge.u, edge.v);
-        if (accepted) {
-            chosen[count++] = edge;
-            total += edge.weight;
-        }
-        if (trace) trace(user, edge, accepted, total);
-    }
-
-    /* 不把非连通图的部分森林当作完整结果交给界面。 */
-    if (count == g->n - 1) {
-        result = (MstResult){ MST_OK, count, total, chosen };
-        chosen = NULL;
-    } else {
-        result.status = MST_DISCONNECTED;
-    }
-cleanup:
-    free(chosen);
-    free(sorted);
-    free(sets);
-    return result;
+    result.status = MST_OK;
+    result.scanned = edges;
+    result.scanned_count = i;  /* 包括选入和因成环跳过的边 */
 }
 
-void mst_release(MstResult *result)
+/* 返回只读结果。调用方不需要分配和释放内存。 */
+const KruskalResult *kruskal_result(void)
 {
-    if (result) {
-        free(result->edges);
-        *result = (MstResult){ MST_INVALID, 0, 0, NULL };
-    }
+    return &result;
 }
 
+/* 控制台和 UI 共用同一份提示，每次操作只由展示层输出一次。 */
 const char *mst_message(MstStatus status)
 {
     switch (status) {
     case MST_OK: return "最小生成树生成成功";
     case MST_DIRECTED: return "此图为有向图，没有最小生成树";
     case MST_DISCONNECTED: return "该无向图不连通，无法生成覆盖所有顶点的最小生成树";
-    case MST_NO_MEMORY: return "内存不足，无法计算最小生成树";
     default: return "图数据无效";
     }
 }
