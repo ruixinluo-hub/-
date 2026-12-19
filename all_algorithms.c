@@ -5,11 +5,12 @@
  * 文件分工：
  *   c_bfs/bfs.c     只实现 BFS 函数
  *   c_dfs/dfs.c     只实现 DFS 函数
+ *   e_prim/prim.c  从输入起点计算最小生成树
  *   f_mst/kruskal.c 计算最小生成树并保存选边过程
  *   all_algorithms.c 提供图和矩阵，调用各算法文件并统一打印结果
  *
- * 在同一个 VS 项目编译以上四个 .c 文件，保留 mat_graph.h 和 f_mst/kruskal.h。
- * A、D、E 的算法由各自成员继续接入。
+ * 在同一个 VS 项目编译以上五个 .c 文件，保留目录结构和头文件。
+ * A、D 的算法由各自成员继续接入。
  *
  * 运行后只输入一次起始地点编号（1..7），不选择图类型、不设默认起点。
  * 程序自动在无向图、有向图上依次输出当前已经实现的全部算法结果。
@@ -110,11 +111,12 @@ int bfs(Mat_Graph *G, int start, int order[]);
 int dfs(Mat_Graph *G, int start, int order[]);
 #include "f_mst/kruskal.h"   /* 声明 void kruskal(Mat_Graph *G) 和结果读取接口 */
 
+#include "e_prim/prim.h"
+
 /*
  * ======================== 其他成员以后在这里添加函数声明 ========================
  * A：Floyd 函数，建议放在 a_floyd/floyd.c 中。
  * D：Dijkstra 函数，建议放在 d_dijkstra/dijkstra.c 中。
- * E：Prim 函数，建议放在 e_prim/prim.c 中。
  *
  * 每个算法文件都不写 main，也不重复写两张菜单矩阵；直接使用本文件的 Mat_Graph。
  * 写好后在上方添加函数声明，并把新的 .c 文件一起加入 VS 项目。
@@ -142,7 +144,7 @@ void print_order(const char *algorithm, const int order[], int count)
  * 函数：run_all_algorithms
  * 功能：对一张图，从用户输入的起点 start 出发，依次调用所有已接入算法。
  *
- * BFS、DFS 使用输入起点。Kruskal 从全图最轻的边开始，不依赖起点。
+ * BFS、DFS、Prim 使用输入起点。Kruskal 从全图最轻的边开始，不依赖起点。
  */
 void run_all_algorithms(const char *graph_name, Mat_Graph *G, int start)
 {
@@ -167,11 +169,27 @@ void run_all_algorithms(const char *graph_name, Mat_Graph *G, int start)
     kruskal(G);
     const KruskalResult *tree = kruskal_result();
     if (tree->status != MST_OK) {
-        printf("Kruskal 最小生成树\n%s\n", mst_message(tree->status));
+        printf("Prim / Kruskal 最小生成树\n%s\n", mst_message(tree->status));
         return;
     }
 
-    /* E：在这里接入 prim(G, start, ...)，使用用户指定的起点。 */
+    /* E：每条边的 end 是本轮新加入的顶点，依次读取即可还原加入顺序。 */
+    PrimResult p = prim(G, start);
+    if (p.status == MST_OK) {
+        printf("Prim 最小生成树（起点 %d）\n", start);
+        printf("顶点加入顺序：%d", start);
+        for (int i = 0; i < p.count; ++i)
+            printf(" -> %d", G->vertex[p.edges[i].end]);
+        printf("\nPrim 选边顺序（共 %d 条）：\n", p.count);
+        for (int i = 0; i < p.count; ++i) {
+            const Edge *edge = &p.edges[i];
+            printf("  第 %d 步 (%d,%d)  权值 %d\n", i + 1,
+                   G->vertex[edge->begin], G->vertex[edge->end], edge->weight);
+        }
+        printf("Prim 总代价：%lld\n", p.total);
+    } else {
+        printf("Prim 最小生成树\n%s\n", mst_message(p.status));
+    }
 
     /* F：按选入顺序将矩阵下标转成景点编号，逐边展示距离。 */
     printf("Kruskal 最小生成树选边顺序（共 %d 条）：\n", tree->count);

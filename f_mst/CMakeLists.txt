@@ -18,7 +18,7 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     target_compile_definitions(mst_tests PRIVATE F_MST_TEST)
 
     # 使用组员提供的两张校园图和唯一的总演示入口。
-    add_executable(campus_demo ../all_algorithms.c ../c_bfs/bfs.c ../c_dfs/dfs.c)
+    add_executable(campus_demo ../all_algorithms.c ../c_bfs/bfs.c ../c_dfs/dfs.c ../e_prim/prim.c)
     foreach(target mst_demo mst_tests campus_demo)
         target_link_libraries(${target} PRIVATE f_mst)
         target_compile_features(${target} PRIVATE c_std_11)
