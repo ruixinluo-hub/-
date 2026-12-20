@@ -38,6 +38,8 @@
 #define ID_FLOYD     113
 #define ID_PRIM      114
 #define ID_KRUSKAL   115
+#define ID_CAMPUS_U  120
+#define ID_CAMPUS_D  121
 
 #define PANEL_W      390
 #define WIN_W        1240
@@ -61,6 +63,30 @@ static wchar_t g_msg[TEXT_CAP] = L"";
 static COLORREF g_msgColor = RGB(60, 60, 60);
 static wchar_t g_file[512] = L"";
 static HWND g_hwnd = NULL;
+
+/* 内置交大校园图：默认加载无向图，可切换到人工有向图。 */
+#define CAMPUS_N 7
+static const char *campus_names[CAMPUS_N] = {
+    "交大南门", "思源楼", "学活食堂", "综合体育馆", "图书馆", "明湖", "逸夫教学楼"
+};
+static const int campus_undirected[CAMPUS_N][CAMPUS_N] = {
+    {0,   554, GRAPH_INF, GRAPH_INF, GRAPH_INF, 723, GRAPH_INF},
+    {554, 0,   265,       265,       GRAPH_INF, GRAPH_INF, 328},
+    {GRAPH_INF, 265, 0,   662,       GRAPH_INF, GRAPH_INF, GRAPH_INF},
+    {GRAPH_INF, 265, 662, 0,         509,       GRAPH_INF, 671},
+    {GRAPH_INF, GRAPH_INF, GRAPH_INF, 509, 0,   98,  148},
+    {723, GRAPH_INF, GRAPH_INF, GRAPH_INF, 98, 0,   224},
+    {GRAPH_INF, 328, GRAPH_INF, 671, 148, 224, 0}
+};
+static const int campus_directed[CAMPUS_N][CAMPUS_N] = {
+    {0,   554, GRAPH_INF, GRAPH_INF, GRAPH_INF, 723, GRAPH_INF},
+    {GRAPH_INF, 0, 265, 265, GRAPH_INF, GRAPH_INF, GRAPH_INF},
+    {GRAPH_INF, 265, 0, 662, GRAPH_INF, GRAPH_INF, GRAPH_INF},
+    {GRAPH_INF, GRAPH_INF, GRAPH_INF, 0, 509, GRAPH_INF, 671},
+    {GRAPH_INF, GRAPH_INF, GRAPH_INF, GRAPH_INF, 0, 98, 148},
+    {723, GRAPH_INF, GRAPH_INF, GRAPH_INF, GRAPH_INF, 0, 224},
+    {GRAPH_INF, 328, GRAPH_INF, GRAPH_INF, 148, GRAPH_INF, 0}
+};
 
 static void utf8ToWide(const char *s, wchar_t *out, int cap)
 {
@@ -128,50 +154,42 @@ static void nodePos(int i, int n, RECT map, POINT *p)
     p->y = cy + (int)(rh * sin(ang));
 }
 
-/* 载入地图并准备 Floyd 的全局矩阵；其余算法每次点击时由适配层转换。 */
-static void loadMap(const wchar_t *wpath)
+/* 为一个新图准备 Floyd 的 dist、next 以及路径缓冲区；失败时不改动当前界面地图。 */
+static int prepareFloydData(const Graph *map, int **outDist, int **outNext, int **outPath)
 {
-    char path[1024];
-    int rc, i;
+    int rc;
+    *outDist = (int *)malloc(sizeof(int) * graphMatrixSize(map));
+    *outNext = (int *)malloc(sizeof(int) * graphMatrixSize(map));
+    *outPath = (int *)malloc(sizeof(int) * (size_t)map->n);
+    if (*outDist == NULL || *outNext == NULL || *outPath == NULL) {
+        free(*outDist); free(*outNext); free(*outPath);
+        *outDist = *outNext = *outPath = NULL;
+        return GRAPH_ERR_MEMORY;
+    }
+    rc = floydAllPairs(map, *outDist, *outNext);
+    if (rc != GRAPH_OK) {
+        free(*outDist); free(*outNext); free(*outPath);
+        *outDist = *outNext = *outPath = NULL;
+    }
+    return rc;
+}
 
-    wideToUtf8(wpath, path, sizeof(path));
+/* 新图全部准备好后正式替换当前界面地图，并刷新下拉框和状态提示。 */
+static void activateGraph(Graph *nextGraph, int *nextDist, int *nextNext, int *nextPath,
+                          const wchar_t *displayName)
+{
+    int i;
     graphFree(&g);
     free(g_dist); free(g_next); free(g_path);
-    g_dist = g_next = g_path = NULL;
-    g_pathLen = 0;
-    g_pathLines = 0;
-    g_hlEdgeCount = 0;
-    g_s = g_t = -1;
-    g_loaded = 0;
-
-    rc = readGraphFromFile(path, &g);
-    if (rc != GRAPH_OK) {
-        wchar_t werr[300], line[1024];
-        utf8ToWide(graphErrorMessage(rc), werr, 300);
-        wsprintfW(line, L"读取失败：%s（错误码 %d）\n请检查文件格式：第一行是景点个数，后面是 n×n 个矩阵元素。", werr, rc);
-        setStatus(line, RGB(200, 30, 30));
-        return;
-    }
-
-    g_dist = (int *)malloc(sizeof(int) * graphMatrixSize(&g));
-    g_next = (int *)malloc(sizeof(int) * graphMatrixSize(&g));
-    g_path = (int *)malloc(sizeof(int) * (size_t)g.n);
-    if (g_dist == NULL || g_next == NULL || g_path == NULL) {
-        setStatus(L"内存不足，地图载入失败。", RGB(200, 30, 30));
-        return;
-    }
-
-    rc = floydAllPairs(&g, g_dist, g_next);
-    if (rc != GRAPH_OK) {
-        wchar_t werr[300], line[600];
-        utf8ToWide(graphErrorMessage(rc), werr, 300);
-        wsprintfW(line, L"Floyd 计算失败：%s", werr);
-        setStatus(line, RGB(200, 30, 30));
-        return;
-    }
-
+    g = *nextGraph;
+    nextGraph->w = NULL;
+    nextGraph->name = NULL;
+    nextGraph->n = 0;
+    g_dist = nextDist;
+    g_next = nextNext;
+    g_path = nextPath;
     g_loaded = 1;
-    wcsncpy(g_file, wpath, 511);
+    wcsncpy(g_file, displayName, 511);
     g_file[511] = 0;
     clearHighlight();
 
@@ -188,20 +206,101 @@ static void loadMap(const wchar_t *wpath)
     SendMessageW(GetDlgItem(g_hwnd, ID_CMBT), CB_SETCURSEL, (g.n > 1 ? 1 : 0), 0);
 
     {
-        wchar_t line[800];
+        wchar_t line[900];
         wsprintfW(line,
-                  L"地图已载入：%d 个景点，这是%s图。\n"
+                  L"当前地图：%d 个景点，这是%s图。\n"
                   L"BFS、DFS、Prim 使用起点；Dijkstra、Floyd 使用起点和终点；Kruskal 不需要选点。\n"
-                  L"请选择对应算法按钮。",
+                  L"默认是交大校园无向图，可切换有向校园图或更换外部 txt。",
                   g.n, g.directed ? L"有向" : L"无向");
         setStatus(line, RGB(40, 110, 60));
     }
 }
 
+/* 构造内置交大校园图：directed=0 为无向图，directed=1 为人工有向图。 */
+static int buildCampusGraph(int directed, Graph *ng)
+{
+    int i, j;
+    memset(ng, 0, sizeof(*ng));
+    ng->n = CAMPUS_N;
+    ng->directed = directed;
+    ng->w = (int *)malloc(sizeof(int) * CAMPUS_N * CAMPUS_N);
+    ng->name = (char **)calloc(CAMPUS_N, sizeof(char *));
+    if (ng->w == NULL || ng->name == NULL) {
+        graphFree(ng);
+        return 0;
+    }
+    for (i = 0; i < CAMPUS_N; ++i) {
+        size_t len = strlen(campus_names[i]) + 1;
+        ng->name[i] = (char *)malloc(len);
+        if (ng->name[i] == NULL) {
+            graphFree(ng);
+            return 0;
+        }
+        memcpy(ng->name[i], campus_names[i], len);
+        for (j = 0; j < CAMPUS_N; ++j) {
+            ng->w[(size_t)i * CAMPUS_N + (size_t)j] =
+                directed ? campus_directed[i][j] : campus_undirected[i][j];
+        }
+    }
+    return 1;
+}
+
+/* 启动时默认调用 directed=0；点击“校园有向图”时调用 directed=1。 */
+static void loadBuiltinMap(int directed)
+{
+    Graph ng;
+    int *nd = NULL, *nn = NULL, *np = NULL;
+    int rc;
+    if (!buildCampusGraph(directed, &ng)) {
+        setStatus(L"内存不足，无法创建内置校园地图。", RGB(200, 30, 30));
+        return;
+    }
+    rc = prepareFloydData(&ng, &nd, &nn, &np);
+    if (rc != GRAPH_OK) {
+        wchar_t werr[300], line[700];
+        graphFree(&ng);
+        utf8ToWide(graphErrorMessage(rc), werr, 300);
+        wsprintfW(line, L"内置校园图准备失败：%s", werr);
+        setStatus(line, RGB(200, 30, 30));
+        return;
+    }
+    activateGraph(&ng, nd, nn, np,
+                  directed ? L"交大校园有向图（内置）" : L"交大校园无向图（内置）");
+}
+
+/* “更换地图...”读取外部 txt；只有读取和 Floyd 都成功才替换当前地图。 */
+static void loadMap(const wchar_t *wpath)
+{
+    Graph ng;
+    int *nd = NULL, *nn = NULL, *np = NULL;
+    char path[1024];
+    int rc;
+    memset(&ng, 0, sizeof(ng));
+    wideToUtf8(wpath, path, sizeof(path));
+    rc = readGraphFromFile(path, &ng);
+    if (rc != GRAPH_OK) {
+        wchar_t werr[300], line[1000];
+        utf8ToWide(graphErrorMessage(rc), werr, 300);
+        wsprintfW(line, L"更换地图失败：%s（错误码 %d）\n保留当前地图不变。", werr, rc);
+        setStatus(line, RGB(200, 30, 30));
+        return;
+    }
+    rc = prepareFloydData(&ng, &nd, &nn, &np);
+    if (rc != GRAPH_OK) {
+        wchar_t werr[300], line[800];
+        graphFree(&ng);
+        utf8ToWide(graphErrorMessage(rc), werr, 300);
+        wsprintfW(line, L"更换地图失败：%s\n保留当前地图不变。", werr);
+        setStatus(line, RGB(200, 30, 30));
+        return;
+    }
+    activateGraph(&ng, nd, nn, np, wpath);
+}
+
 static int requireLoaded(void)
 {
     if (!g_loaded) {
-        setStatus(L"请先点“打开地图文件...”载入数据文件。", RGB(200, 30, 30));
+        setStatus(L"地图尚未载入，请在右上方选择校园图或“更换地图...”。", RGB(200, 30, 30));
         return 0;
     }
     return 1;
@@ -225,7 +324,7 @@ static void formatVertexLabels(wchar_t *out, size_t cap, int algorithmKind)
         wchar_t ws[256], wt[256];
         utf8ToWide(graphName(&g, s), ws, 256);
         utf8ToWide(graphName(&g, t), wt, 256);
-        wsprintfW(out, L"%d（%s） → %d（%s）", s + 1, ws, t + 1, wt);
+        wsprintfW(out, L"%d（%s） -> %d（%s）", s + 1, ws, t + 1, wt);
     } else {
         wcsncpy(out, L"未选择", cap - 1);
         out[cap - 1] = 0;
@@ -271,7 +370,7 @@ static void doTraversal(int useDfs)
     appendW(g_msg, TEXT_CAP, line);
     for (i = 0; i < count; ++i) {
         wchar_t num[32];
-        wsprintfW(num, i == 0 ? L"%d" : L" → %d", order[i]);
+        wsprintfW(num, i == 0 ? L"%d" : L" -> %d", order[i]);
         appendW(g_msg, TEXT_CAP, num);
     }
     wsprintfW(line, L"\n共访问 %d 个顶点。", count);
@@ -319,7 +418,7 @@ static void doDijkstra(void)
     appendW(g_msg, TEXT_CAP, line);
     for (i = 0; i < r.count; ++i) {
         wchar_t num[32];
-        wsprintfW(num, i == 0 ? L"%d" : L" → %d", r.path[i] + 1);
+        wsprintfW(num, i == 0 ? L"%d" : L" -> %d", r.path[i] + 1);
         appendW(g_msg, TEXT_CAP, num);
     }
     g_msgColor = RGB(20, 90, 40);
@@ -366,7 +465,7 @@ static void doFloyd(void)
     appendW(g_msg, TEXT_CAP, line);
     for (i = 0; i < len; ++i) {
         wchar_t num[32];
-        wsprintfW(num, i == 0 ? L"%d" : L" → %d", g_path[i] + 1);
+        wsprintfW(num, i == 0 ? L"%d" : L" -> %d", g_path[i] + 1);
         appendW(g_msg, TEXT_CAP, num);
     }
     g_msgColor = RGB(20, 90, 40);
@@ -607,7 +706,7 @@ static void paintAll(HDC hdc, const RECT *rcIn)
         SetTextColor(hdc, RGB(70, 80, 95));
         if (g_loaded) {
             wchar_t line[800];
-            wsprintfW(line, L"文件：%s", baseName(g_file));
+            wsprintfW(line, L"地图：%s", baseName(g_file));
             DrawTextW(hdc, line, -1, &pr, DT_SINGLELINE | DT_END_ELLIPSIS);
             pr.top += 38;
             wsprintfW(line, L"顶点：%d 个    方向：%s", g.n, g.directed ? L"有向图" : L"无向图");
@@ -641,8 +740,10 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                                DEFAULT_PITCH, L"微软雅黑");
         int x = WIN_W - PANEL_W + 10;
         int bw = PANEL_W - 20;
-        CreateWindowW(L"BUTTON", L"打开地图文件...", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
-                      x, 12, bw, 32, hwnd, (HMENU)ID_OPEN, NULL, NULL);
+        int sw = (bw - 10) / 3;
+        createButton(hwnd, ID_CAMPUS_U, L"校园无向图", x, 12, sw, 32);
+        createButton(hwnd, ID_CAMPUS_D, L"校园有向图", x + sw + 5, 12, sw, 32);
+        createButton(hwnd, ID_OPEN, L"更换地图...", x + 2 * (sw + 5), 12, bw - 2 * (sw + 5), 32);
         CreateWindowW(L"STATIC", L"起点：", WS_CHILD | WS_VISIBLE,
                       x, 58, 60, 22, hwnd, NULL, NULL, NULL);
         CreateWindowW(L"COMBOBOX", L"", WS_CHILD | WS_VISIBLE | WS_VSCROLL | CBS_DROPDOWNLIST,
@@ -675,7 +776,11 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     }
     case WM_COMMAND: {
         int id = LOWORD(wp);
-        if (id == ID_OPEN) {
+        if (id == ID_CAMPUS_U) {
+            loadBuiltinMap(0);
+        } else if (id == ID_CAMPUS_D) {
+            loadBuiltinMap(1);
+        } else if (id == ID_OPEN) {
             OPENFILENAMEW ofn;
             wchar_t fbuf[512];
             memset(&ofn, 0, sizeof(ofn));
@@ -764,6 +869,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, PWSTR cmdLine, int nShow)
                          NULL, NULL, hInst, NULL);
     if (hwnd == NULL) return 0;
     g_hwnd = hwnd;
+    loadBuiltinMap(0);
     ShowWindow(hwnd, SW_SHOW);
     UpdateWindow(hwnd);
     while (GetMessageW(&m, NULL, 0, 0)) {

@@ -126,7 +126,13 @@ gcc -O2 -municode -mwindows -o campus_ui.exe ^
   -lcomdlg32 -lgdi32 -luser32 -lm
 ```
 
-运行后点“打开地图文件...”选 `data/campus_undirected.txt`（或 `campus_directed.txt`）。起点下拉框用于 BFS、DFS、Prim、Dijkstra、Floyd；终点下拉框用于 Dijkstra、Floyd；Kruskal 不需要选点。六个按钮各自显示对应结果并在左侧高亮。
+运行后**自动显示内置的交大校园无向图**，不需要先找文件。顶部三个按钮分别是“校园无向图”“校园有向图”“更换地图...”：
+
+- 默认校园无向图上六种算法都可直接演示；
+- 点“校园有向图”可切换到人工有向校园图，BFS、DFS、Dijkstra、Floyd 正常，Prim、Kruskal 提示有向图没有最小生成树；
+- 点“更换地图...”选择外部 txt，读取和 Floyd 准备成功后，整张地图、景点名、方向、下拉框和所有算法统一改用新图；失败时保留当前地图。
+
+起点下拉框用于 BFS、DFS、Prim、Dijkstra、Floyd；终点下拉框用于 Dijkstra、Floyd；Kruskal 不需要选点。六个按钮各自显示对应结果并在左侧高亮，遍历顺序和路径均用顶点编号 `1 -> 2 -> 4` 表示。
 
 ### 5.2 控制台版（main_a.c）
 
@@ -146,7 +152,7 @@ a_demo.exe data/campus_directed.txt        # 施工单行（有向）示意
 - 数据文件开头有 UTF-8 BOM 会自动跳过；
 - 数据文件里的景点名请用 UTF-8 保存。
 
-**窗口版效果**：左侧画景点、边权、有向箭头和结果高亮（绿=起点、红=终点、橙点=遍历/路径点、红色粗线=最短路径、橙色粗线=最小生成树）；右侧有打开地图、起点/终点下拉框，以及 BFS、DFS、Dijkstra、Floyd、Prim、Kruskal 六个独立按钮和结果区。有向图只拒绝 Prim、Kruskal，BFS、DFS、Dijkstra、Floyd 仍可使用。
+**窗口版效果**：启动立即显示默认校园无向图。左侧画景点、边权、有向箭头和结果高亮（绿=起点、红=终点、橙点=遍历/路径点、红色粗线=最短路径、橙色粗线=最小生成树）；右侧顶部有校园无向图、校园有向图、更换地图三个入口，下面有起点/终点下拉框，以及 BFS、DFS、Dijkstra、Floyd、Prim、Kruskal 六个独立按钮和结果区。有向图只拒绝 Prim、Kruskal，BFS、DFS、Dijkstra、Floyd 仍可使用。
 
 **交大校园数据（7 个景点，20000 = 无直接通路）**
 
