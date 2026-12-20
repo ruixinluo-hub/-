@@ -1,4 +1,4 @@
-﻿#define _CRT_SECURE_NO_WARNINGS
+#define _CRT_SECURE_NO_WARNINGS
 #ifndef UNICODE
 #define UNICODE
 #endif
@@ -13,13 +13,14 @@
 #include <wchar.h>
 #include <math.h>
 #include "graph.h"
+#include "algorithm_adapter.h"
 
-/* ============================================================
- * 任务 B 的界面（Win32 原生窗口，C 语言）：
- *   一个窗口里完成：打开/换地图、看地图、选起点终点、看结果、错误提示
- * 需要和 graph.c、floyd.c 一起编译，项目子系统选“窗口 (/SUBSYSTEM:WINDOWS)”。
- * 其他成员（BFS/DFS、Dijkstra、Prim、Kruskal）可以在本文件里接着加按钮。
- * ============================================================ */
+/*
+ * B 的 Win32 综合界面：
+ *   打开/切换地图、绘制景点和道路、判断图的方向；
+ *   BFS、DFS、Dijkstra、Floyd、Prim、Kruskal 各有独立按钮和独立结果；
+ *   每个按钮只使用该算法需要的输入，结果区写明算法名和输入要求。
+ */
 
 #ifdef _MSC_VER
 #pragma comment(lib, "user32.lib")
@@ -27,15 +28,23 @@
 #pragma comment(lib, "comdlg32.lib")
 #endif
 
-#define ID_OPEN  101
-#define ID_CALC  102
-#define ID_CMBS  103
-#define ID_CMBT  104
-#define ID_CLEAR 105
+#define ID_OPEN      101
+#define ID_CLEAR     102
+#define ID_CMBS      103
+#define ID_CMBT      104
+#define ID_BFS       110
+#define ID_DFS       111
+#define ID_DIJKSTRA  112
+#define ID_FLOYD     113
+#define ID_PRIM      114
+#define ID_KRUSKAL   115
 
-#define PANEL_W  300
-#define WIN_W    1080
-#define WIN_H    660
+#define PANEL_W      390
+#define WIN_W        1240
+#define WIN_H        860
+#define RESULT_TOP   448
+#define TEXT_CAP     4096
+#define MAX_HL_EDGE  (ADAPTER_MAX_VERTICES - 1)
 
 static Graph g;
 static int   g_loaded = 0;
@@ -43,22 +52,49 @@ static int  *g_dist = NULL;
 static int  *g_next = NULL;
 static int  *g_path = NULL;
 static int   g_pathLen = 0;
+static int   g_pathLines = 0;
 static int   g_s = -1, g_t = -1;
-static wchar_t g_msg[1024] = L"";
+static int   g_hlFrom[MAX_HL_EDGE];
+static int   g_hlTo[MAX_HL_EDGE];
+static int   g_hlEdgeCount = 0;
+static wchar_t g_msg[TEXT_CAP] = L"";
 static COLORREF g_msgColor = RGB(60, 60, 60);
 static wchar_t g_file[512] = L"";
 static HWND g_hwnd = NULL;
 
-/* 小工具：UTF-8 与宽字符互转（文件名、景点名都是 UTF-8 存的） */
 static void utf8ToWide(const char *s, wchar_t *out, int cap)
 {
     int n = MultiByteToWideChar(CP_UTF8, 0, s, -1, out, cap);
     if (n <= 0 && cap > 0) out[0] = 0;
 }
+
 static void wideToUtf8(const wchar_t *s, char *out, int cap)
 {
     int n = WideCharToMultiByte(CP_UTF8, 0, s, -1, out, cap, NULL, NULL);
     if (n <= 0 && cap > 0) out[0] = 0;
+}
+
+static void appendW(wchar_t *dst, size_t cap, const wchar_t *text)
+{
+    size_t used = wcslen(dst);
+    if (used + 1 < cap) wcsncat(dst, text, cap - used - 1);
+}
+
+static void clearHighlight(void)
+{
+    g_pathLen = 0;
+    g_pathLines = 0;
+    g_hlEdgeCount = 0;
+    g_s = -1;
+    g_t = -1;
+}
+
+static void setStatus(const wchar_t *text, COLORREF color)
+{
+    wcsncpy(g_msg, text, TEXT_CAP - 1);
+    g_msg[TEXT_CAP - 1] = 0;
+    g_msgColor = color;
+    InvalidateRect(g_hwnd, NULL, TRUE);
 }
 
 static int pointOnPath(int v)
@@ -69,7 +105,16 @@ static int pointOnPath(int v)
     return 0;
 }
 
-/* 计算第 i 个景点在画布上的坐标：沿椭圆均匀排一圈 */
+static const wchar_t *baseName(const wchar_t *path)
+{
+    const wchar_t *p = path, *last = path;
+    while (*p) {
+        if (*p == L'\\' || *p == L'/') last = p + 1;
+        ++p;
+    }
+    return last;
+}
+
 static void nodePos(int i, int n, RECT map, POINT *p)
 {
     int cx = (map.left + map.right) / 2;
@@ -83,29 +128,28 @@ static void nodePos(int i, int n, RECT map, POINT *p)
     p->y = cy + (int)(rh * sin(ang));
 }
 
-/* 载入一个地图文件 */
+/* 载入地图并准备 Floyd 的全局矩阵；其余算法每次点击时由适配层转换。 */
 static void loadMap(const wchar_t *wpath)
 {
     char path[1024];
     int rc, i;
 
     wideToUtf8(wpath, path, sizeof(path));
-
-    /* 先把旧图清掉 */
     graphFree(&g);
     free(g_dist); free(g_next); free(g_path);
     g_dist = g_next = g_path = NULL;
     g_pathLen = 0;
+    g_pathLines = 0;
+    g_hlEdgeCount = 0;
     g_s = g_t = -1;
     g_loaded = 0;
 
     rc = readGraphFromFile(path, &g);
     if (rc != GRAPH_OK) {
-        wchar_t werr[300];
+        wchar_t werr[300], line[1024];
         utf8ToWide(graphErrorMessage(rc), werr, 300);
-        wsprintfW(g_msg, L"读取失败：%s（错误码 %d）\n请检查文件格式：第一行是景点个数，后面是 n×n 个矩阵元素。", werr, rc);
-        g_msgColor = RGB(200, 30, 30);
-        InvalidateRect(g_hwnd, NULL, TRUE);
+        wsprintfW(line, L"读取失败：%s（错误码 %d）\n请检查文件格式：第一行是景点个数，后面是 n×n 个矩阵元素。", werr, rc);
+        setStatus(line, RGB(200, 30, 30));
         return;
     }
 
@@ -113,26 +157,24 @@ static void loadMap(const wchar_t *wpath)
     g_next = (int *)malloc(sizeof(int) * graphMatrixSize(&g));
     g_path = (int *)malloc(sizeof(int) * (size_t)g.n);
     if (g_dist == NULL || g_next == NULL || g_path == NULL) {
-        wsprintfW(g_msg, L"内存不足，地图载入失败。");
-        g_msgColor = RGB(200, 30, 30);
-        InvalidateRect(g_hwnd, NULL, TRUE);
+        setStatus(L"内存不足，地图载入失败。", RGB(200, 30, 30));
         return;
     }
 
     rc = floydAllPairs(&g, g_dist, g_next);
     if (rc != GRAPH_OK) {
-        wchar_t werr[300];
+        wchar_t werr[300], line[600];
         utf8ToWide(graphErrorMessage(rc), werr, 300);
-        wsprintfW(g_msg, L"Floyd 计算失败：%s", werr);
-        g_msgColor = RGB(200, 30, 30);
-        InvalidateRect(g_hwnd, NULL, TRUE);
+        wsprintfW(line, L"Floyd 计算失败：%s", werr);
+        setStatus(line, RGB(200, 30, 30));
         return;
     }
 
     g_loaded = 1;
-    wcsncpy(g_file, wpath, 511); g_file[511] = 0;
+    wcsncpy(g_file, wpath, 511);
+    g_file[511] = 0;
+    clearHighlight();
 
-    /* 填起点、终点下拉框 */
     SendMessageW(GetDlgItem(g_hwnd, ID_CMBS), CB_RESETCONTENT, 0, 0);
     SendMessageW(GetDlgItem(g_hwnd, ID_CMBT), CB_RESETCONTENT, 0, 0);
     for (i = 0; i < g.n; i++) {
@@ -144,79 +186,277 @@ static void loadMap(const wchar_t *wpath)
     }
     SendMessageW(GetDlgItem(g_hwnd, ID_CMBS), CB_SETCURSEL, 0, 0);
     SendMessageW(GetDlgItem(g_hwnd, ID_CMBT), CB_SETCURSEL, (g.n > 1 ? 1 : 0), 0);
-    g_s = 0;
-    g_t = (g.n > 1 ? 1 : 0);
 
-    wsprintfW(g_msg, L"地图已载入（%d 个景点，%s）。\n请选好起点、终点，再点“计算最短路径”。",
-              g.n, g.directed ? L"有向图" : L"无向图");
-    g_msgColor = RGB(40, 110, 60);
+    {
+        wchar_t line[800];
+        wsprintfW(line,
+                  L"地图已载入：%d 个景点，这是%s图。\n"
+                  L"BFS、DFS、Prim 使用起点；Dijkstra、Floyd 使用起点和终点；Kruskal 不需要选点。\n"
+                  L"请选择对应算法按钮。",
+                  g.n, g.directed ? L"有向" : L"无向");
+        setStatus(line, RGB(40, 110, 60));
+    }
+}
+
+static int requireLoaded(void)
+{
+    if (!g_loaded) {
+        setStatus(L"请先点“打开地图文件...”载入数据文件。", RGB(200, 30, 30));
+        return 0;
+    }
+    return 1;
+}
+
+static int selectedIndex(int id, int *value)
+{
+    int v = (int)SendMessageW(GetDlgItem(g_hwnd, id), CB_GETCURSEL, 0, 0);
+    if (v < 0 || v >= g.n) return 0;
+    *value = v;
+    return 1;
+}
+
+static void formatVertexLabels(wchar_t *out, size_t cap, int algorithmKind)
+{
+    int s = -1, t = -1;
+    (void)algorithmKind;
+    selectedIndex(ID_CMBS, &s);
+    selectedIndex(ID_CMBT, &t);
+    if (s >= 0 && t >= 0) {
+        wchar_t ws[256], wt[256];
+        utf8ToWide(graphName(&g, s), ws, 256);
+        utf8ToWide(graphName(&g, t), wt, 256);
+        wsprintfW(out, L"%d（%s） → %d（%s）", s + 1, ws, t + 1, wt);
+    } else {
+        wcsncpy(out, L"未选择", cap - 1);
+        out[cap - 1] = 0;
+    }
+}
+
+static void doTraversal(int useDfs)
+{
+    int start, count, i;
+    int order[ADAPTER_MAX_VERTICES];
+    wchar_t line[512];
+
+    if (!requireLoaded()) return;
+    if (!selectedIndex(ID_CMBS, &start)) {
+        setStatus(L"请选择起点：BFS、DFS 都需要一个起点。", RGB(200, 30, 30));
+        return;
+    }
+
+    clearHighlight();
+    if (useDfs) {
+        if (!adapter_dfs(&g, start + 1, order, &count)) {
+            setStatus(L"DFS：图数据无效，或顶点数量超过算法支持的 100 个。", RGB(200, 30, 30));
+            return;
+        }
+    } else {
+        if (!adapter_bfs(&g, start + 1, order, &count)) {
+            setStatus(L"BFS：图数据无效，或顶点数量超过算法支持的 100 个。", RGB(200, 30, 30));
+            return;
+        }
+    }
+
+    g_s = start;
+    g_pathLen = count;
+    for (i = 0; i < count; ++i) g_path[i] = order[i] - 1;
+    g_pathLines = 0;
+
+    g_msg[0] = 0;
+    if (useDfs)
+        appendW(g_msg, TEXT_CAP, L"DFS 深度优先遍历\n输入要求：选择起点\n");
+    else
+        appendW(g_msg, TEXT_CAP, L"BFS 广度优先遍历\n输入要求：选择起点\n");
+    wsprintfW(line, L"起点：%d\n访问顺序：", start + 1);
+    appendW(g_msg, TEXT_CAP, line);
+    for (i = 0; i < count; ++i) {
+        wchar_t num[32];
+        wsprintfW(num, i == 0 ? L"%d" : L" → %d", order[i]);
+        appendW(g_msg, TEXT_CAP, num);
+    }
+    wsprintfW(line, L"\n共访问 %d 个顶点。", count);
+    appendW(g_msg, TEXT_CAP, line);
+    g_msgColor = RGB(20, 90, 40);
     InvalidateRect(g_hwnd, NULL, TRUE);
 }
 
-/* 点“计算最短路径”按钮 */
-static void doCalc(void)
+static void doDijkstra(void)
 {
-    int s, t, len, i;
-    wchar_t wnameS[256], wnameT[256];
+    int s, t, i;
+    AdapterPathResult r;
+    AdapterStatus st;
+    wchar_t line[1024];
+    wchar_t names[600];
 
-    if (!g_loaded) {
-        wsprintfW(g_msg, L"请先点“打开地图文件...”载入数据文件。");
-        g_msgColor = RGB(200, 30, 30);
-        InvalidateRect(g_hwnd, NULL, TRUE);
+    if (!requireLoaded()) return;
+    if (!selectedIndex(ID_CMBS, &s) || !selectedIndex(ID_CMBT, &t)) {
+        setStatus(L"Dijkstra 需要起点和终点，请分别在下拉框中选择。", RGB(200, 30, 30));
+        return;
+    }
+    clearHighlight();
+    st = adapter_dijkstra(&g, s + 1, t + 1, &r);
+    formatVertexLabels(names, 600, 0);
+    if (st == ADAPTER_DISCONNECTED) {
+        wsprintfW(line, L"Dijkstra 最短路径\n输入要求：选择起点和终点\n%s\n两点之间不可达，没有最短路径。", names);
+        setStatus(line, RGB(200, 30, 30));
+        return;
+    }
+    if (st != ADAPTER_OK) {
+        setStatus(L"Dijkstra 最短路径\n输入要求：选择起点和终点\n图数据无效，或顶点数量超过算法支持的 100 个。", RGB(200, 30, 30));
         return;
     }
 
-    s = (int)SendMessageW(GetDlgItem(g_hwnd, ID_CMBS), CB_GETCURSEL, 0, 0);
-    t = (int)SendMessageW(GetDlgItem(g_hwnd, ID_CMBT), CB_GETCURSEL, 0, 0);
-    if (s < 0 || t < 0 || s >= g.n || t >= g.n) {
-        wsprintfW(g_msg, L"起点或终点没有选择，请先在下拉框里选择。");
-        g_msgColor = RGB(200, 30, 30);
-        InvalidateRect(g_hwnd, NULL, TRUE);
-        return;
-    }
-    g_s = s; g_t = t;
-    g_pathLen = 0;
+    g_s = s;
+    g_t = t;
+    g_pathLen = r.count;
+    g_pathLines = 1;
+    for (i = 0; i < r.count; ++i) g_path[i] = r.path[i];
 
-    utf8ToWide(graphName(&g, s), wnameS, 256);
-    utf8ToWide(graphName(&g, t), wnameT, 256);
-
-    if (s == t) {
-        wsprintfW(g_msg, L"%d（%s） 和 %d（%s） 是同一个景点\n最短距离：0", s + 1, wnameS, t + 1, wnameT);
-        g_msgColor = RGB(60, 60, 60);
-        InvalidateRect(g_hwnd, NULL, TRUE);
-        return;
-    }
-    if (g_dist[(size_t)s * g.n + t] >= GRAPH_INF) {
-        wsprintfW(g_msg, L"%d（%s） 到 %d（%s） 之间不可达（没有路）。", s + 1, wnameS, t + 1, wnameT);
-        g_msgColor = RGB(200, 30, 30);
-        InvalidateRect(g_hwnd, NULL, TRUE);
-        return;
-    }
-
-    len = floydPath(g_next, g.n, s, t, g_path);
-    g_pathLen = len;
-
-    wsprintfW(g_msg, L"%d（%s） → %d（%s）\n最短距离：%d\n最短路径：",
-              s + 1, wnameS, t + 1, wnameT, g_dist[(size_t)s * g.n + t]);
-    for (i = 0; i < len; i++) {
-        wchar_t num[16];
-        wsprintfW(num, L"%d", g_path[i] + 1);
-        wcscat(g_msg, num);
-        if (i + 1 < len) wcscat(g_msg, L" → ");
+    g_msg[0] = 0;
+    appendW(g_msg, TEXT_CAP, L"Dijkstra 最短路径\n输入要求：选择起点和终点\n");
+    appendW(g_msg, TEXT_CAP, names);
+    wsprintfW(line, L"\n最短距离：%d\n经过的顶点：", r.distance);
+    appendW(g_msg, TEXT_CAP, line);
+    for (i = 0; i < r.count; ++i) {
+        wchar_t num[32];
+        wsprintfW(num, i == 0 ? L"%d" : L" → %d", r.path[i] + 1);
+        appendW(g_msg, TEXT_CAP, num);
     }
     g_msgColor = RGB(20, 90, 40);
     InvalidateRect(g_hwnd, NULL, TRUE);
 }
 
-/* 画地图 + 右侧信息 */
+static void doFloyd(void)
+{
+    int s, t, len, i;
+    wchar_t line[1024];
+    wchar_t names[600];
+
+    if (!requireLoaded()) return;
+    if (!selectedIndex(ID_CMBS, &s) || !selectedIndex(ID_CMBT, &t)) {
+        setStatus(L"Floyd 需要起点和终点，请分别在下拉框中选择。", RGB(200, 30, 30));
+        return;
+    }
+    clearHighlight();
+    g_s = s;
+    g_t = t;
+    formatVertexLabels(names, 600, 0);
+
+    if (s == t) {
+        g_path[0] = s;
+        g_pathLen = 1;
+        g_pathLines = 1;
+        wsprintfW(line, L"Floyd 最短路径\n输入要求：选择起点和终点\n%s\n最短距离：0\n经过的顶点：%d", names, s + 1);
+        setStatus(line, RGB(20, 90, 40));
+        return;
+    }
+    if (g_dist[(size_t)s * g.n + t] >= GRAPH_INF) {
+        wsprintfW(line, L"Floyd 最短路径\n输入要求：选择起点和终点\n%s\n两点之间不可达（没有路）。", names);
+        setStatus(line, RGB(200, 30, 30));
+        return;
+    }
+
+    len = floydPath(g_next, g.n, s, t, g_path);
+    g_pathLen = len;
+    g_pathLines = 1;
+    g_msg[0] = 0;
+    appendW(g_msg, TEXT_CAP, L"Floyd 最短路径\n输入要求：选择起点和终点\n");
+    appendW(g_msg, TEXT_CAP, names);
+    wsprintfW(line, L"\n最短距离：%d\n经过的顶点：", g_dist[(size_t)s * g.n + t]);
+    appendW(g_msg, TEXT_CAP, line);
+    for (i = 0; i < len; ++i) {
+        wchar_t num[32];
+        wsprintfW(num, i == 0 ? L"%d" : L" → %d", g_path[i] + 1);
+        appendW(g_msg, TEXT_CAP, num);
+    }
+    g_msgColor = RGB(20, 90, 40);
+    InvalidateRect(g_hwnd, NULL, TRUE);
+}
+
+static void showMstResult(const wchar_t *name, int needsStart, int startIndex,
+                          AdapterStatus st, const AdapterMstResult *r)
+{
+    int i;
+    wchar_t line[1200];
+    wchar_t wmsg[500];
+
+    g_msg[0] = 0;
+    if (needsStart)
+        wsprintfW(line, L"%s 最小生成树\n输入要求：选择起点；有向图不生成最小生成树\n", name);
+    else
+        wsprintfW(line, L"%s 最小生成树\n输入要求：不需要选择起点或终点；有向图不生成最小生成树\n", name);
+    appendW(g_msg, TEXT_CAP, line);
+
+    if (st != ADAPTER_OK) {
+        utf8ToWide(adapter_mst_message(st), wmsg, 500);
+        appendW(g_msg, TEXT_CAP, wmsg);
+        g_msgColor = RGB(200, 30, 30);
+        InvalidateRect(g_hwnd, NULL, TRUE);
+        return;
+    }
+
+    g_s = -1;
+    g_t = -1;
+    g_pathLen = 0;
+    g_pathLines = 0;
+    g_hlEdgeCount = r->count;
+    for (i = 0; i < r->count; ++i) {
+        g_hlFrom[i] = r->from[i];
+        g_hlTo[i] = r->to[i];
+    }
+    if (needsStart) {
+        wsprintfW(line, L"起点：%d\n", startIndex + 1);
+        appendW(g_msg, TEXT_CAP, line);
+    }
+    wsprintfW(line, L"选边顺序（共 %d 条）：\n", r->count);
+    appendW(g_msg, TEXT_CAP, line);
+    for (i = 0; i < r->count; ++i) {
+        wsprintfW(line, L"第 %d 步：(%d,%d)，权值 %d\n",
+                  i + 1, r->from[i] + 1, r->to[i] + 1, r->weight[i]);
+        appendW(g_msg, TEXT_CAP, line);
+    }
+    wsprintfW(line, L"总代价：%I64d", r->total);
+    appendW(g_msg, TEXT_CAP, line);
+    g_msgColor = RGB(20, 90, 40);
+    InvalidateRect(g_hwnd, NULL, TRUE);
+}
+
+static void doPrim(void)
+{
+    int start;
+    AdapterMstResult r;
+    AdapterStatus st;
+
+    if (!requireLoaded()) return;
+    if (!selectedIndex(ID_CMBS, &start)) {
+        setStatus(L"Prim 需要起点，请在下拉框中选择起点。", RGB(200, 30, 30));
+        return;
+    }
+    clearHighlight();
+    st = adapter_prim(&g, start + 1, &r);
+    showMstResult(L"Prim", 1, start, st, &r);
+}
+
+static void doKruskal(void)
+{
+    AdapterMstResult r;
+    AdapterStatus st;
+
+    if (!requireLoaded()) return;
+    clearHighlight();
+    st = adapter_kruskal(&g, &r);
+    showMstResult(L"Kruskal", 0, -1, st, &r);
+}
+
+/* 画地图、道路、节点及右侧结果。 */
 static void paintAll(HDC hdc, const RECT *rcIn)
 {
     RECT rc = *rcIn;
     RECT map;
     HBRUSH back;
-    HPEN penGray, penRed, penEdge, oldPen;
+    HPEN penGray, penRed, penEdge, penTree, oldPen;
     HBRUSH brBlue, brGreen, brRed, brOrange, oldBr;
-    HFONT hFont = (HFONT)GetStockObject(DEFAULT_GUI_FONT), oldFont;
+    HFONT hFont, oldFont;
     POINT *pts = NULL;
     int i, j, n = 0;
 
@@ -224,7 +464,6 @@ static void paintAll(HDC hdc, const RECT *rcIn)
     FillRect(hdc, &rc, back);
     DeleteObject(back);
 
-    /* 地图区域：左边 0..(right-PANEL_W)，上面留 40 给标题，底部留 30 给图例 */
     map.left = 10;
     map.top = 44;
     map.right = rc.right - PANEL_W - 10;
@@ -236,7 +475,7 @@ static void paintAll(HDC hdc, const RECT *rcIn)
                         DEFAULT_PITCH, L"微软雅黑");
     oldFont = (HFONT)SelectObject(hdc, hFont);
     SetTextColor(hdc, RGB(30, 40, 60));
-    TextOutW(hdc, 14, 12, L"景点地图", 4);
+    TextOutW(hdc, 14, 12, L"校园景点与道路", 7);
     SelectObject(hdc, oldFont);
     DeleteObject(hFont);
 
@@ -250,23 +489,22 @@ static void paintAll(HDC hdc, const RECT *rcIn)
         pts = (POINT *)malloc(sizeof(POINT) * (size_t)n);
     }
 
-    /* 1. 先画普通边（灰） */
     if (pts != NULL) {
+        for (i = 0; i < n; i++) nodePos(i, n, map, &pts[i]);
+
+        /* 普通道路。 */
         penEdge = CreatePen(PS_SOLID, 2, RGB(150, 160, 172));
         oldPen = (HPEN)SelectObject(hdc, penEdge);
-        for (i = 0; i < n; i++) {
-            nodePos(i, n, map, &pts[i]);
-        }
         for (i = 0; i < n; i++) {
             for (j = 0; j < n; j++) {
                 int xm, ym;
                 wchar_t wt[16];
                 if (i == j) continue;
                 if (g.w[(size_t)i * n + j] >= GRAPH_INF) continue;
-                if (!g.directed && j < i) continue;      /* 无向图只画一次 */
+                if (!g.directed && j < i) continue;
                 MoveToEx(hdc, pts[i].x, pts[i].y, NULL);
                 LineTo(hdc, pts[j].x, pts[j].y);
-                if (g.directed) {                         /* 有向图：画箭头 */
+                if (g.directed) {
                     int dx = pts[j].x - pts[i].x, dy = pts[j].y - pts[i].y;
                     double len = sqrt((double)dx * dx + (double)dy * dy);
                     if (len > 1) {
@@ -289,8 +527,23 @@ static void paintAll(HDC hdc, const RECT *rcIn)
         SelectObject(hdc, oldPen);
         DeleteObject(penEdge);
 
-        /* 2. 路径（红粗线） */
-        if (g_pathLen > 1) {
+        /* 最小生成树选中的边，用橙色粗线表示。 */
+        if (g_hlEdgeCount > 0) {
+            penTree = CreatePen(PS_SOLID, 4, RGB(230, 140, 40));
+            oldPen = (HPEN)SelectObject(hdc, penTree);
+            for (i = 0; i < g_hlEdgeCount; ++i) {
+                int a = g_hlFrom[i], b = g_hlTo[i];
+                if (a >= 0 && a < n && b >= 0 && b < n) {
+                    MoveToEx(hdc, pts[a].x, pts[a].y, NULL);
+                    LineTo(hdc, pts[b].x, pts[b].y);
+                }
+            }
+            SelectObject(hdc, oldPen);
+            DeleteObject(penTree);
+        }
+
+        /* Dijkstra、Floyd 的路径用红色粗线表示。 */
+        if (g_pathLines && g_pathLen > 1) {
             penRed = CreatePen(PS_SOLID, 4, RGB(210, 50, 50));
             oldPen = (HPEN)SelectObject(hdc, penRed);
             for (i = 0; i + 1 < g_pathLen; i++) {
@@ -301,7 +554,7 @@ static void paintAll(HDC hdc, const RECT *rcIn)
             DeleteObject(penRed);
         }
 
-        /* 3. 景点结点 */
+        /* 景点结点：绿=起点，红=终点，橙=遍历点或路径点，蓝=普通点。 */
         brBlue = CreateSolidBrush(RGB(62, 100, 180));
         brGreen = CreateSolidBrush(RGB(40, 150, 90));
         brRed = CreateSolidBrush(RGB(205, 60, 60));
@@ -318,13 +571,11 @@ static void paintAll(HDC hdc, const RECT *rcIn)
             oldBr = (HBRUSH)SelectObject(hdc, b);
             Ellipse(hdc, pts[i].x - 17, pts[i].y - 17, pts[i].x + 17, pts[i].y + 17);
             SelectObject(hdc, oldBr);
-
             SetTextColor(hdc, RGB(255, 255, 255));
             wsprintfW(num, L"%d", i + 1);
             tr.left = pts[i].x - 17; tr.right = pts[i].x + 17;
             tr.top = pts[i].y - 9; tr.bottom = pts[i].y + 9;
             DrawTextW(hdc, num, -1, &tr, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-
             utf8ToWide(graphName(&g, i), wname, 256);
             SetTextColor(hdc, RGB(30, 40, 60));
             tr.left = pts[i].x - 70; tr.right = pts[i].x + 70;
@@ -335,44 +586,34 @@ static void paintAll(HDC hdc, const RECT *rcIn)
         DeleteObject(penGray); DeleteObject(brBlue); DeleteObject(brGreen);
         DeleteObject(brRed); DeleteObject(brOrange);
 
-        /* 图例 */
         SetTextColor(hdc, RGB(110, 118, 130));
         {
-            const wchar_t *lg = L"绿=起点  红=终点  橙=路径上的点  蓝=其他景点   边上的数字=距离；有向图边上带箭头";
+            const wchar_t *lg = L"绿=起点  红=终点  橙点=遍历/路径点  橙色粗线=生成树  红色粗线=最短路径";
             TextOutW(hdc, 14, rc.bottom - 30, lg, (int)wcslen(lg));
         }
     } else {
-        {
-            const wchar_t *hint = L"还没有载入地图：点右侧“打开地图文件...”选择数据文件（.txt）";
-            SetTextColor(hdc, RGB(140, 146, 156));
-            TextOutW(hdc, 40, 60, hint, (int)wcslen(hint));
-        }
+        const wchar_t *hint = L"还没有载入地图：点右侧“打开地图文件...”选择数据文件（.txt）";
+        SetTextColor(hdc, RGB(140, 146, 156));
+        TextOutW(hdc, 40, 60, hint, (int)wcslen(hint));
     }
 
-    /* 4. 右侧面板文字 */
+    /* 右侧地图信息与算法结果。 */
     {
         RECT pr;
         pr.left = rc.right - PANEL_W + 10;
         pr.right = rc.right - 10;
-        pr.top = 232;
+        pr.top = RESULT_TOP;
         pr.bottom = rc.bottom - 10;
-
         SetTextColor(hdc, RGB(70, 80, 95));
         if (g_loaded) {
-            wchar_t line[600];
-            wsprintfW(line, L"地图文件：%s", g_file);
-            DrawTextW(hdc, line, -1, &pr, DT_WORDBREAK | DT_EDITCONTROL);
-            pr.top += 44;
-            wsprintfW(line, L"顶点个数：%d 个", g.n);
+            wchar_t line[800];
+            wsprintfW(line, L"文件：%s", baseName(g_file));
+            DrawTextW(hdc, line, -1, &pr, DT_SINGLELINE | DT_END_ELLIPSIS);
+            pr.top += 38;
+            wsprintfW(line, L"顶点：%d 个    方向：%s", g.n, g.directed ? L"有向图" : L"无向图");
             DrawTextW(hdc, line, -1, &pr, DT_SINGLELINE);
             pr.top += 26;
-            wsprintfW(line, L"方向判断：%s（邻接矩阵%s）",
-                      g.directed ? L"有向图" : L"无向图",
-                      g.directed ? L"不对称" : L"对称");
-            DrawTextW(hdc, line, -1, &pr, DT_SINGLELINE);
-            pr.top += 30;
         }
-
         SetTextColor(hdc, RGB(30, 40, 60));
         TextOutW(hdc, pr.left, pr.top, L"结果：", 3);
         pr.top += 26;
@@ -385,6 +626,12 @@ static void paintAll(HDC hdc, const RECT *rcIn)
     free(pts);
 }
 
+static void createButton(HWND hwnd, int id, const wchar_t *text, int x, int y, int w, int h)
+{
+    CreateWindowW(L"BUTTON", text, WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
+                  x, y, w, h, hwnd, (HMENU)(INT_PTR)id, NULL, NULL);
+}
+
 static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
     switch (msg) {
@@ -393,22 +640,31 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                                OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
                                DEFAULT_PITCH, L"微软雅黑");
         int x = WIN_W - PANEL_W + 10;
+        int bw = PANEL_W - 20;
         CreateWindowW(L"BUTTON", L"打开地图文件...", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
-                      x, 14, PANEL_W - 20, 32, hwnd, (HMENU)ID_OPEN, NULL, NULL);
+                      x, 12, bw, 32, hwnd, (HMENU)ID_OPEN, NULL, NULL);
         CreateWindowW(L"STATIC", L"起点：", WS_CHILD | WS_VISIBLE,
-                      x, 60, 60, 22, hwnd, NULL, NULL, NULL);
+                      x, 58, 60, 22, hwnd, NULL, NULL, NULL);
         CreateWindowW(L"COMBOBOX", L"", WS_CHILD | WS_VISIBLE | WS_VSCROLL | CBS_DROPDOWNLIST,
-                      x + 62, 56, PANEL_W - 82, 220, hwnd, (HMENU)ID_CMBS, NULL, NULL);
+                      x + 64, 54, bw - 64, 240, hwnd, (HMENU)ID_CMBS, NULL, NULL);
         CreateWindowW(L"STATIC", L"终点：", WS_CHILD | WS_VISIBLE,
-                      x, 96, 60, 22, hwnd, NULL, NULL, NULL);
+                      x, 94, 60, 22, hwnd, NULL, NULL, NULL);
         CreateWindowW(L"COMBOBOX", L"", WS_CHILD | WS_VISIBLE | WS_VSCROLL | CBS_DROPDOWNLIST,
-                      x + 62, 92, PANEL_W - 82, 220, hwnd, (HMENU)ID_CMBT, NULL, NULL);
-        CreateWindowW(L"BUTTON", L"计算最短路径（Floyd）", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
-                      x, 132, PANEL_W - 20, 34, hwnd, (HMENU)ID_CALC, NULL, NULL);
-        CreateWindowW(L"BUTTON", L"清除结果", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
-                      x, 176, 120, 28, hwnd, (HMENU)ID_CLEAR, NULL, NULL);
+                      x + 64, 90, bw - 64, 240, hwnd, (HMENU)ID_CMBT, NULL, NULL);
+        CreateWindowW(L"STATIC", L"起点用于：BFS、DFS、Dijkstra、Floyd、Prim；终点用于：Dijkstra、Floyd。",
+                      WS_CHILD | WS_VISIBLE, x, 123, bw, 20, hwnd, NULL, NULL, NULL);
+        CreateWindowW(L"STATIC", L"Kruskal 不需要选择起点或终点。",
+                      WS_CHILD | WS_VISIBLE, x, 145, bw, 20, hwnd, NULL, NULL, NULL);
 
-        {   /* 给创建的控件统一换字体 */
+        createButton(hwnd, ID_BFS, L"BFS 遍历（需要选择起点）", x, 174, bw, 32);
+        createButton(hwnd, ID_DFS, L"DFS 遍历（需要选择起点）", x, 212, bw, 32);
+        createButton(hwnd, ID_DIJKSTRA, L"Dijkstra 最短路径（需要起点和终点）", x, 250, bw, 32);
+        createButton(hwnd, ID_FLOYD, L"Floyd 最短路径（需要起点和终点）", x, 288, bw, 32);
+        createButton(hwnd, ID_PRIM, L"Prim 最小生成树（需要起点）", x, 326, bw, 32);
+        createButton(hwnd, ID_KRUSKAL, L"Kruskal 最小生成树（不需要选点）", x, 364, bw, 32);
+        createButton(hwnd, ID_CLEAR, L"清除结果", x, 406, 130, 30);
+
+        {
             HWND c = GetWindow(hwnd, GW_CHILD);
             while (c != NULL) {
                 SendMessageW(c, WM_SETFONT, (WPARAM)hf, TRUE);
@@ -432,16 +688,28 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             ofn.lpstrTitle = L"选择地图数据文件";
             ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
             if (GetOpenFileNameW(&ofn)) loadMap(fbuf);
-        } else if (id == ID_CALC) {
-            doCalc();
+        } else if (id == ID_BFS) {
+            doTraversal(0);
+        } else if (id == ID_DFS) {
+            doTraversal(1);
+        } else if (id == ID_DIJKSTRA) {
+            doDijkstra();
+        } else if (id == ID_FLOYD) {
+            doFloyd();
+        } else if (id == ID_PRIM) {
+            doPrim();
+        } else if (id == ID_KRUSKAL) {
+            doKruskal();
         } else if (id == ID_CLEAR) {
-            g_pathLen = 0;
+            clearHighlight();
             g_msg[0] = 0;
             g_msgColor = RGB(60, 60, 60);
             InvalidateRect(hwnd, NULL, TRUE);
         } else if (id == ID_CMBS || id == ID_CMBT) {
             if (HIWORD(wp) == CBN_SELCHANGE) {
-                g_pathLen = 0;
+                clearHighlight();
+                g_msg[0] = 0;
+                g_msgColor = RGB(60, 60, 60);
                 InvalidateRect(hwnd, NULL, TRUE);
             }
         }
@@ -476,25 +744,20 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, PWSTR cmdLine, int nShow)
     MSG m;
     HWND hwnd;
 
-    (void)hPrev; (void)cmdLine;
-    (void)nShow;
-
+    (void)hPrev; (void)cmdLine; (void)nShow;
+    memset(&wc, 0, sizeof(wc));
     wc.style = CS_HREDRAW | CS_VREDRAW;
     wc.lpfnWndProc = WndProc;
-    wc.cbClsExtra = 0;
-    wc.cbWndExtra = 0;
     wc.hInstance = hInst;
     wc.hIcon = LoadIcon(NULL, IDI_APPLICATION);
     wc.hCursor = LoadCursor(NULL, IDC_ARROW);
     wc.hbrBackground = (HBRUSH)(COLOR_WINDOW + 1);
-    wc.lpszMenuName = NULL;
     wc.lpszClassName = L"CampusGraphUI";
     RegisterClassW(&wc);
 
     wr.left = 0; wr.top = 0; wr.right = WIN_W; wr.bottom = WIN_H;
     AdjustWindowRect(&wr, WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX, FALSE);
-
-    hwnd = CreateWindowW(L"CampusGraphUI", L"校园导航 —— 最短路径演示（任务 B 界面 + 任务 A 的 Floyd）",
+    hwnd = CreateWindowW(L"CampusGraphUI", L"校园导航 —— BFS / DFS / Dijkstra / Floyd / Prim / Kruskal",
                          WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
                          CW_USEDEFAULT, CW_USEDEFAULT,
                          wr.right - wr.left, wr.bottom - wr.top,
@@ -503,10 +766,9 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, PWSTR cmdLine, int nShow)
     g_hwnd = hwnd;
     ShowWindow(hwnd, SW_SHOW);
     UpdateWindow(hwnd);
-
-    while (GetMessage(&m, NULL, 0, 0)) {
+    while (GetMessageW(&m, NULL, 0, 0)) {
         TranslateMessage(&m);
-        DispatchMessage(&m);
+        DispatchMessageW(&m);
     }
     return 0;
 }

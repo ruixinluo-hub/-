@@ -23,7 +23,8 @@ src/graph.h        头文件：结构体、函数声明、错误码、常量
 src/graph.c        读文件、方向判断、查询、释放
 src/floyd.c        Floyd 算法 + 路径还原
 src/main_a.c       控制台演示程序（任务 A 单独跑起来看结果用，含 main）
-src/ui_b.c         窗口版界面（Win32 原生窗口，含 wWinMain）：地图 + 起点终点选择 + 错误提示 + 结果
+src/algorithm_adapter.c/.h  把 Graph 转成 Mat_Graph，连接 BFS/DFS/Dijkstra/Prim/Kruskal
+src/ui_b.c         六种算法综合窗口（Win32，含 wWinMain）：地图、输入区、独立按钮与结果
 data/*.txt         6 个测试数据文件（含我们组的交大校园无向/有向两张表）
 tests/             自测用（随机大图生成 + 与 numpy 参考实现逐项比对）
 ```
@@ -97,18 +98,35 @@ graphFree(&g);
 
 一个窗口里完成：打开/换地图（文件对话框）、画地图（景点编号+名字、边权、有向图箭头、最短路红色高亮）、下拉选起点/终点、显示最短距离和路径、错误提示红字。
 
-**Visual Studio**：新建工程时选“**Windows 桌面应用**”（或空项目后改设置），加入 **graph.h、graph.c、floyd.c、ui_b.c**（main_a.c 可不加），然后：
+**Visual Studio**：新建工程时选“**Windows 桌面应用**”（或空项目后改设置），加入下列源文件并保留仓库目录结构：
+
+```text
+分组项目-A\src\ui_b.c
+分组项目-A\src\graph.c
+分组项目-A\src\floyd.c
+分组项目-A\src\algorithm_adapter.c
+c_bfs\bfs.c
+c_dfs\dfs.c
+d_dijkstra\dijkstra.c
+e_prim\prim.c
+f_mst\kruskal.c
+```
+
+保留 `分组项目-A/src/graph.h`、`algorithm_adapter.h`、`mat_graph.h`、`f_mst/kruskal.h`、`e_prim/prim.h` 头文件，不要加入带控制台 `main` 的 `all_algorithms.c`。然后：
 - 项目属性 → 链接器 → 系统 → 子系统 = **窗口 (/SUBSYSTEM:WINDOWS)**；
 - 项目属性 → 链接器 → 高级 → 入口点 = **wWinMainCRTStartup**。
 （ui_b.c 末尾就是 `wWinMain`，是窗口程序的入口。）
 
-**命令行（gcc / w64devkit）**：
+**命令行（gcc / w64devkit，在仓库根目录）**：
 
 ```sh
-gcc -O2 -municode -mwindows -o ui_b.exe src/ui_b.c src/graph.c src/floyd.c -lcomdlg32 -lgdi32 -luser32 -lm
+gcc -O2 -municode -mwindows -o campus_ui.exe ^
+  分组项目-A/src/ui_b.c 分组项目-A/src/graph.c 分组项目-A/src/floyd.c 分组项目-A/src/algorithm_adapter.c ^
+  c_bfs/bfs.c c_dfs/dfs.c d_dijkstra/dijkstra.c e_prim/prim.c f_mst/kruskal.c ^
+  -lcomdlg32 -lgdi32 -luser32 -lm
 ```
 
-运行后在右侧点“打开地图文件...”选 `data/campus_undirected.txt`（或 `campus_directed.txt`），选起点、终点，点“计算最短路径（Floyd）”。
+运行后点“打开地图文件...”选 `data/campus_undirected.txt`（或 `campus_directed.txt`）。起点下拉框用于 BFS、DFS、Prim、Dijkstra、Floyd；终点下拉框用于 Dijkstra、Floyd；Kruskal 不需要选点。六个按钮各自显示对应结果并在左侧高亮。
 
 ### 5.2 控制台版（main_a.c）
 
@@ -128,7 +146,7 @@ a_demo.exe data/campus_directed.txt        # 施工单行（有向）示意
 - 数据文件开头有 UTF-8 BOM 会自动跳过；
 - 数据文件里的景点名请用 UTF-8 保存。
 
-**窗口版效果**：左边白底黑字画景点地图和边权（起点绿、终点红、路径上的点橙、路径线红色加粗，有向图带箭头），右边：打开地图文件、起点/终点下拉框、计算最短路径（Floyd）、清除结果；下面显示顶点个数、方向判断和结果（不可达/没载入文件时红字提示）。
+**窗口版效果**：左侧画景点、边权、有向箭头和结果高亮（绿=起点、红=终点、橙点=遍历/路径点、红色粗线=最短路径、橙色粗线=最小生成树）；右侧有打开地图、起点/终点下拉框，以及 BFS、DFS、Dijkstra、Floyd、Prim、Kruskal 六个独立按钮和结果区。有向图只拒绝 Prim、Kruskal，BFS、DFS、Dijkstra、Floyd 仍可使用。
 
 **交大校园数据（7 个景点，20000 = 无直接通路）**
 
@@ -206,12 +224,12 @@ a_demo.exe data/campus_directed.txt        # 施工单行（有向）示意
 | n=1、不连通图、文件不存在、空文件 | 分别正常输出、判不可达、报错码 -1、-2 ✔ |
 | 300 顶点 Floyd 耗时 | 约 0.1 s ✔ |
 | c89 严格编译、-Wall -Wextra | 无警告 ✔ |
-| 窗口版 ui_b.c（gcc -mwindows -municode） | 编译通过；白底深色字界面，打开地图/下拉选点/Floyd 结果/错误提示齐全 ✔ |
+| 综合窗口版 ui_b.c + 六种算法 | MSVC 2022 编译链接通过；地图文件加载、方向判断及六个算法接口已验证 ✔ |
 | UTF-8 BOM 的数据文件、中文路径 | 自动跳过 BOM；中文路径（UTF-8/ANSI 两种输入）都能打开 ✔ |
 
 ## 7. 给其他成员怎么接（集成提示）
 
-- **B（UI/地图）**：`ui_b.c` 已经是一份可用的 B 界面（地图、起点终点下拉框、错误提示、一窗口展示）；其他成员可以在窗口里继续加按钮（BFS/DFS、Dijkstra、Prim、Kruskal），用 `readGraphFromFile` 读文件，`g.n`、`graphName(&g,i)`、`g.w[i*n+j]` 画图，`graphErrorMessage` 和 `graphFindVertex` 的 -1 判断“景点不存在”。
+- **B（UI/地图）**：`ui_b.c` 已经通过 `algorithm_adapter.c/.h` 接入 BFS、DFS、Dijkstra、Floyd、Prim、Kruskal 六个独立按钮与结果区。界面仍用 A 的 `Graph` 读文件、画图，调用算法前由适配层复制成 `Mat_Graph`；适配层不改算法逻辑。
 - **C（BFS/DFS）**：直接遍历 `g.w[i*n+j]`（非 `GRAPH_INF` 即相邻）；`g.directed` 决定加不加反向边。
 - **D（Dijkstra/路径）**：用 `g.w` 做；`g.directed` 决定方向；不依赖本模块的 `dist`。
 - **E（Prim）**：用 `g.w`；`g.directed` 为 1 时按 F 的要求直接输出“此图为有向图，没有最小生成树”。

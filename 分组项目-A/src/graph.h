@@ -30,7 +30,7 @@ typedef struct {
     char **name;      /* 景点名：name[i] 是第 i+1 个景点的名字 */
 } Graph;
 
-typedef struct { int u, v, w; } Edge;   /* 一条边 u->v，权 w，u、v 为 0 起下标 */
+typedef struct { int u, v, w; } GraphEdge;   /* A 模块的边表元素，避免与 F 的 Edge 重名 */
 
 /* ---------- 读文件 / 释放 ---------- */
 int          readGraphFromFile(const char *path, Graph *g);
@@ -44,7 +44,7 @@ int          graphIsDirected(const Graph *g);  /* 返回 1 = 有向图，0 = 无
 /* ---------- 查询 ---------- */
 int          graphFindVertex(const Graph *g, const char *text); /* 景点名或编号 -> 下标，失败 -1 */
 const char  *graphName(const Graph *g, int v);                  /* 取第 v 个顶点的显示名 */
-int          graphBuildEdgeList(const Graph *g, Edge *edges);   /* 收集所有边（Kruskal 用），返回边数 */
+int          graphBuildEdgeList(const Graph *g, GraphEdge *edges);   /* 收集所有边（Kruskal 用），返回边数 */
 
 /* ---------- Floyd 全源最短路 ---------- */
 /* dist、next 都要预先开 n*n 个 int 的空间（可用 graphMatrixSize 计算） */

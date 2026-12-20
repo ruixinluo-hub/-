@@ -382,7 +382,7 @@ const char *graphName(const Graph *g, int v)
 
 /* 把矩阵里所有边收集到 edges（调用者要保证 edges 至少有 n*n 个元素）。
    无向图每条边只收一次（i < j），有向图按 i -> j 收。返回边数。 */
-int graphBuildEdgeList(const Graph *g, Edge *edges)
+int graphBuildEdgeList(const Graph *g, GraphEdge *edges)
 {
     int i, j, n, m = 0;
     if (g == NULL || edges == NULL) return 0;
